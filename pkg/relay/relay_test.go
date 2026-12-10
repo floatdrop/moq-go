@@ -549,3 +549,83 @@ type errListener struct{ err error }
 func (l *errListener) Accept(context.Context) (session.Conn, error) { return nil, l.err }
 func (l *errListener) Addr() net.Addr                               { return nil }
 func (l *errListener) Close() error                                 { return nil }
+
+// TestRelay_StopRacesStart stops a relay whose Start may not have reached
+// its accept loop yet: the Discovery watcher Start runs must be joined by
+// Stop or never started, not added to the WaitGroup Stop already waits on.
+func TestRelay_StopRacesStart(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		r := relay.New(newPipeListener(), relay.Config{
+			Discovery: discovery.NewMemoryStore(), RelayAddr: "a",
+		})
+		startErr := make(chan error, 1)
+		go func() { startErr <- r.Start(t.Context()) }()
+		if err := r.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if err := <-startErr; err != nil {
+			t.Fatalf("Start returned: %v", err)
+		}
+	}
+}
+
+// TestRelay_StopRacesAccept stops a relay as it accepts a session: the
+// session's handler must be joined by Stop or never started.
+func TestRelay_StopRacesAccept(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		l := newPipeListener()
+		r := relay.New(l, relay.Config{})
+		startErr := make(chan error, 1)
+		go func() { startErr <- r.Start(t.Context()) }()
+		conn, err := l.Dial()
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		setup := make(chan struct{})
+		go func() {
+			defer close(setup)
+			if sess, err := session.Client(ctx, conn); err == nil {
+				<-sess.Done()
+			}
+		}()
+		if err := r.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		_ = conn.CloseWithError(0, "")
+		cancel()
+		<-setup
+		if err := <-startErr; err != nil {
+			t.Fatalf("Start returned: %v", err)
+		}
+	}
+}
+
+// TestRelay_StopRacesConnect stops a relay as its program connects: the
+// in-process session's handler must be joined by Stop or never started.
+func TestRelay_StopRacesConnect(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		r := relay.New(newPipeListener(), relay.Config{})
+		startErr := make(chan error, 1)
+		go func() { startErr <- r.Start(t.Context()) }()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		connected := make(chan struct{})
+		go func() {
+			defer close(connected)
+			if sess, err := r.Connect(ctx); err == nil {
+				<-sess.Done()
+			}
+		}()
+		if err := r.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		cancel()
+		<-connected
+		if err := <-startErr; err != nil {
+			t.Fatalf("Start returned: %v", err)
+		}
+	}
+}

@@ -489,8 +489,9 @@ func New(listener Listener, cfg Config) *Relay {
 // upstream session in a tracked goroutine and invokes onClose when the session
 // ends. It mirrors the accept-path bookkeeping ([Relay.handleConn]): the
 // handler goroutine is registered with r.handlers so [Relay.Stop] joins it.
-// The Add happens synchronously (before the goroutine) so it cannot race
-// Stop's handlers.Wait. Called only by the upstream pool.
+// The pool resolves upstreams from a session handler, itself on r.handlers,
+// so this Add never starts from zero and cannot race Stop's handlers.Wait.
+// Called only by the upstream pool.
 func (r *Relay) serveUpstreamSession(sess *session.Session, onClose func()) {
 	r.handlers.Go(func() {
 		defer onClose()
@@ -599,7 +600,7 @@ func (r *Relay) Start(ctx context.Context) error {
 	// FindNamespace). acceptCtx is cancelled by Stop (stopCh) or ctx, so the
 	// watcher unwinds with the accept loop. Skipped without Discovery.
 	if r.cfg.Discovery != nil {
-		r.watchWG.Go(func() {
+		r.goTracked(&r.watchWG, func() {
 			r.runNamespaceWatch(acceptCtx)
 		})
 	}
@@ -620,9 +621,24 @@ func (r *Relay) Start(ctx context.Context) error {
 			return fmt.Errorf("relay: listener accept: %w", err)
 		}
 
-		r.handlers.Add(1)
-		go r.handleConn(ctx, conn)
+		if !r.goTracked(&r.handlers, func() { r.handleConn(ctx, conn) }) {
+			_ = conn.CloseWithError(0, "relay: stopped")
+		}
 	}
+}
+
+// goTracked runs f on wg unless Stop has begun its drain, and reports
+// whether it did. It adds under sessionsMu, where beginShutdown marks the
+// drain, so an Add from zero happens before Stop's Wait on wg, as
+// sync.WaitGroup requires, or not at all.
+func (r *Relay) goTracked(wg *sync.WaitGroup, f func()) bool {
+	r.sessionsMu.Lock()
+	defer r.sessionsMu.Unlock()
+	if r.stopCtx != nil {
+		return false
+	}
+	wg.Go(f)
+	return true
 }
 
 // Connect returns a session of this relay's own process: the client end of
@@ -641,7 +657,7 @@ func (r *Relay) Connect(ctx context.Context, opts ...session.Option) (*session.S
 	default:
 	}
 	client, server := memconn.Pair(0)
-	r.handlers.Go(func() {
+	served := r.goTracked(&r.handlers, func() {
 		sess, err := session.Server(ctx, server, r.cfg.SessionOptions...)
 		if err != nil {
 			r.log.LogAttrs(ctx, slog.LevelWarn, "relay in-process SETUP failed", slog.String("err", err.Error()))
@@ -653,6 +669,11 @@ func (r *Relay) Connect(ctx context.Context, opts ...session.Option) (*session.S
 		stop()
 		closeSess()
 	})
+	if !served {
+		_ = client.CloseWithError(0, "")
+		_ = server.CloseWithError(0, "")
+		return nil, errors.New("relay: stopped")
+	}
 	sess, err := session.Client(ctx, client, opts...)
 	if err != nil {
 		_ = client.CloseWithError(0, "")
@@ -669,8 +690,6 @@ func (r *Relay) Connect(ctx context.Context, opts ...session.Option) (*session.S
 // This method owns the lifecycle: register the Session, run the
 // per-session request / data / datagram loops, and unregister on exit.
 func (r *Relay) handleConn(ctx context.Context, conn session.Conn) {
-	defer r.handlers.Done()
-
 	sess, err := session.Server(ctx, conn, r.cfg.SessionOptions...)
 	if err != nil {
 		r.log.LogAttrs(ctx, slog.LevelWarn, "relay SETUP failed",
