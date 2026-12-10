@@ -147,7 +147,7 @@ func (h *sessionHandler) subscribeLatePublisher(
 		return // already subscribed there, or being subscribed
 	}
 	defer release()
-	entry, up, err := h.subscribeUpstreamOnSession(ctx, pub, fullName, nil, anyDownstreamForwards(e))
+	entry, up, err := h.subscribeUpstreamOnSession(ctx, pub, fullName, nil, anyDownstreamForwards(e), false)
 	if err != nil {
 		if rej, ok := errors.AsType[*session.RequestRejectedError](err); ok {
 			var retryAt time.Time // zero: never

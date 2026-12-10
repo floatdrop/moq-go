@@ -665,9 +665,9 @@ func candidateErrRank(err error) int {
 }
 
 // subscribeUpstream subscribes fullName on every matching source (§7.6):
-// each local publisher of a covering namespace and each remote relay
-// Discovery resolves (capped by Config.UpstreamFanIn), skipping sessions
-// already subscribed. It returns (entry, true, nil) when any upstream was
+// each local publisher of a covering namespace and, unless the requester is
+// a peer relay ([Config.PeerRelay]), each remote relay Discovery resolves
+// (capped by Config.UpstreamFanIn), skipping sessions already subscribed. It returns (entry, true, nil) when any upstream was
 // established, (nil, false, nil) when there is no source, and
 // (nil, false, err) when every candidate failed. extra is added to each
 // upstream SUBSCRIBE.
@@ -704,7 +704,7 @@ func (h *sessionHandler) subscribeUpstream(
 		lastErr     error
 		retry       []*session.Session
 	)
-	establish := func(sess *session.Session, src string, params message.Parameters) {
+	establish := func(sess *session.Session, src string, params message.Parameters, relay bool) {
 		if subscribed[sess] || ctx.Err() != nil {
 			return
 		}
@@ -724,7 +724,7 @@ func (h *sessionHandler) subscribeUpstream(
 		}
 		h.log.LogAttrs(ctx, slog.LevelDebug, "subscribeUpstream: issuing upstream SUBSCRIBE",
 			slog.String("source", src))
-		entry, _, err := h.subscribeUpstreamOnSession(ctx, sess, fullName, params, wantForward)
+		entry, _, err := h.subscribeUpstreamOnSession(ctx, sess, fullName, params, wantForward, relay)
 		if err != nil {
 			if ctx.Err() != nil {
 				// A held SUBSCRIBE's look was cut short (see
@@ -756,17 +756,23 @@ func (h *sessionHandler) subscribeUpstream(
 		slog.String("namespace", fmt.Sprintf("%v", fullName.Namespace)),
 		slog.Int("publishers_found", len(publishers)))
 	for _, pub := range publishers {
-		establish(pub.Session, "local-publisher", extra)
+		establish(pub.Session, "local-publisher", extra, false)
 	}
 
-	remotes, draining := h.upstreams.resolveUpstreams(ctx, fullName.Namespace)
+	var (
+		remotes  []*session.Session
+		draining bool
+	)
+	if !h.peerRelay {
+		remotes, draining = h.upstreams.resolveUpstreams(ctx, fullName.Namespace)
+	}
 	// A draining relay was sent no request (§9.2); it answers as a draining
 	// publisher would, ranked with the other candidates' errors.
 	if draining {
 		lastErr = preferCandidateErr(lastErr, errGoingAway)
 	}
 	for _, remote := range remotes {
-		establish(remote, "discovery-remote", remoteExtra)
+		establish(remote, "discovery-remote", remoteExtra, true)
 	}
 
 	for _, sess := range retry {
@@ -789,13 +795,15 @@ func (h *sessionHandler) subscribeUpstream(
 }
 
 // subscribeUpstreamOnSession issues the upstream SUBSCRIBE on sess and
-// registers the resulting [registry.UpstreamSub] on the track entry.
+// registers the resulting [registry.UpstreamSub] on the track entry; relay
+// says sess is a relay Discovery resolved ([registry.UpstreamSub.Relay]).
 func (h *sessionHandler) subscribeUpstreamOnSession(
 	ctx context.Context,
 	sess *session.Session,
 	fullName track.FullTrackName,
 	extra message.Parameters,
 	wantForward bool,
+	relay bool,
 ) (*registry.TrackEntry, *registry.UpstreamSub, error) {
 	if goingAway(sess) {
 		return nil, nil, errGoingAway
@@ -850,6 +858,7 @@ func (h *sessionHandler) subscribeUpstreamOnSession(
 	}
 	// Eligible for §7.4 stitch backfill.
 	upstreamSub.FetchCapable = true
+	upstreamSub.Relay = relay
 	// Torn down with its last downstream.
 	upstreamSub.OnDemand = true
 	entry, _ := h.tracks.AddUpstream(fullName, upstreamSub, registry.WithProperties(upstreamStream.OK.TrackProperties))

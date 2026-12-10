@@ -49,7 +49,10 @@ type sessionHandler struct {
 	// (LegUpstream) or by the peer (LegLocal). Every [Metrics] call this
 	// handler makes carries it, so an operator can separate what the
 	// cross-relay hop is doing from what clients are doing.
-	leg                 Leg
+	leg Leg
+	// peerRelay: the session is another relay's ([Config.PeerRelay]), whose
+	// requests are served from this relay's own publishers only.
+	peerRelay           bool
 	upstreams           *upstreamPool
 	discovery           discovery.DiscoveryStore
 	relayAddr           string

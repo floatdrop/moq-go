@@ -140,8 +140,10 @@ func newUpstreamPool(cfg upstreamPoolConfig) *upstreamPool {
 // Loop prevention is minimal: candidates whose RelayAddr equals this relay's
 // own (or is empty / unaddressable) are skipped so the relay never subscribes
 // to itself. Duplicate RelayAddrs collapse to one session (the pool keys by
-// address). Multi-hop cycle detection (A→B→C→A) is out of scope — see the
-// package limitations.
+// address). A peer relay's request is not resolved here at all
+// ([Config.PeerRelay]), so relays that mark one another's sessions do not
+// cycle; beyond that, multi-hop cycle detection (A→B→C→A) is out of scope —
+// see the package limitations.
 func (p *upstreamPool) resolveUpstreams(
 	ctx context.Context,
 	ns wire.TrackNamespace,

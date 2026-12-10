@@ -137,7 +137,15 @@ type trackStatusRounds struct {
 	end context.CancelFunc
 
 	mu     sync.Mutex
-	rounds map[track.Key]*trackStatusRound
+	rounds map[roundKey]*trackStatusRound
+}
+
+// roundKey names a round: its track, and whether it asks this relay's own
+// publishers only, as a peer relay's request does ([Config.PeerRelay]). A
+// client's request does not join such a round, which leaves relays out.
+type roundKey struct {
+	track track.Key
+	local bool
 }
 
 // trackStatusRound is one round's result, set before done closes.
@@ -149,7 +157,7 @@ type trackStatusRound struct {
 
 func newTrackStatusRounds() *trackStatusRounds {
 	ctx, end := context.WithCancel(context.Background())
-	return &trackStatusRounds{ctx: ctx, end: end, rounds: make(map[track.Key]*trackStatusRound)}
+	return &trackStatusRounds{ctx: ctx, end: end, rounds: make(map[roundKey]*trackStatusRound)}
 }
 
 // forwardTrackStatus answers TRACK_STATUS for fullName from a round of
@@ -179,16 +187,17 @@ func (h *sessionHandler) forwardTrackStatus(
 	}
 
 	rs := h.statusRounds
+	rk := roundKey{track: key, local: h.peerRelay}
 	rs.mu.Lock()
-	round := rs.rounds[key]
+	round := rs.rounds[rk]
 	if round == nil {
 		round = &trackStatusRound{done: make(chan struct{})}
-		rs.rounds[key] = round
+		rs.rounds[rk] = round
 		// Started from this tracked handler, so Stop joins it.
 		h.relayGo(func() {
 			round.oks, round.err = h.trackStatusUpstream(rs.ctx, fullName)
 			rs.mu.Lock()
-			delete(rs.rounds, key)
+			delete(rs.rounds, rk)
 			rs.mu.Unlock()
 			close(round.done)
 		})
@@ -207,8 +216,8 @@ func (h *sessionHandler) forwardTrackStatus(
 
 // trackStatusUpstream forwards TRACK_STATUS for fullName, concurrently, to
 // every candidate SUBSCRIBE would try (see [sessionHandler.subscribeUpstream]):
-// each local publisher of a covering namespace and each relay Discovery
-// resolves. It returns their TRACK_STATUS_OKs in that order and, when there
+// each local publisher of a covering namespace and, unless the requester is a
+// peer relay, each relay Discovery resolves. It returns their TRACK_STATUS_OKs in that order and, when there
 // are none, the refusal SUBSCRIBE would give ([preferCandidateErr]), nil when there
 // was no candidate.
 //
@@ -252,7 +261,13 @@ func (h *sessionHandler) trackStatusUpstream(
 	for _, pub := range h.names.MatchPublishers(fullName.Namespace) {
 		add(pub.Session)
 	}
-	remotes, draining := h.upstreams.resolveUpstreams(upCtx, fullName.Namespace)
+	var (
+		remotes  []*session.Session
+		draining bool
+	)
+	if !h.peerRelay {
+		remotes, draining = h.upstreams.resolveUpstreams(upCtx, fullName.Namespace)
+	}
 	if draining {
 		fail(errGoingAway)
 	}

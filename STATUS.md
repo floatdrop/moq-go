@@ -294,7 +294,10 @@ policy. This library provides the hooks; enforcement is the operator's.
 ## Limitations
 
 Out of scope in the relay's cross-instance routing: multi-hop **loop detection**
-(the only guard is skipping the relay's own `RelayAddr`), an upstream
+(the guards are skipping the relay's own `RelayAddr`, and `Config.PeerRelay`,
+which serves a peer relay's request from the relay's own publishers only, so
+relays that mark the sessions they dial each other, through
+`UpstreamSessionOptions`, do not ask each other in a cycle), an upstream
 **connection-health / redial policy** beyond dial-on-demand, and GOAWAY
 **cascading**. `cmd/relay` stays single-instance by choice — the distributed
 `DiscoveryStore` backend ships as its own binary out of tree, so the core module
@@ -604,7 +607,8 @@ Relay:
   request joining it later is not answered by a publisher that arrived in
   between. A TRACK_STATUS loop through different sessions (the relay's
   request reaching it back over another one) is not detected, and its round
-  waits out its 5s bound.
+  waits out its 5s bound, unless the relays take each other's sessions for
+  peer relays' (`Config.PeerRelay`), whose requests reach no other relay.
 
 Open questions for interop: whether an End of Range marker carries an Object
 Payload Length (Figure 29 vs §11.4.1.2), and whether EXPIRES may appear in

@@ -88,6 +88,21 @@ type Config struct {
 	// returns can be renewed between dials. Optional.
 	UpstreamSessionOptions func(relayAddr string) []session.Option
 
+	// PeerRelay, when set, is called once for each accepted session, after
+	// its SETUP, and reports whether it is another relay's: a session that
+	// relay's Dialer opened, known by what its UpstreamSessionOptions sent,
+	// an AUTHORIZATION TOKEN say. The relay asks no other relay on a peer
+	// relay's behalf: its SUBSCRIBE and TRACK_STATUS go to this relay's own
+	// publishers only, not to the relays Discovery resolves, and its FETCH
+	// stitches from none of those relays. A track the relay already carries
+	// is served as it is. So two relays that both advertise a namespace do
+	// not ask each other for its tracks without end, which PUBLISH_NAMESPACE
+	// alone "does not protect against" (§4.1). A request arriving on a
+	// session this relay dialed is a peer relay's too. A client taken for a
+	// peer relay narrows only its own routing. Optional: nil takes no
+	// accepted session for a relay's.
+	PeerRelay func(sess *session.Session) bool
+
 	// KnownMandatoryTrackProperties lists the Mandatory Track Property types
 	// (0x4000–0x7FFF) the relay may forward; a track carrying any other is
 	// refused with UNSUPPORTED_EXTENSION (§3.7). Empty (the default)
@@ -776,6 +791,7 @@ func (r *Relay) serveSession(ctx context.Context, sess *session.Session, leg Leg
 		r.handlers.Go,
 		r.pauser,
 	)
+	handler.peerRelay = leg == LegUpstream || leg == LegLocal && r.cfg.PeerRelay != nil && r.cfg.PeerRelay(sess)
 	if err := handler.run(ctx); err != nil {
 		r.log.LogAttrs(ctx, slog.LevelDebug, "relay session handler returned",
 			slog.String("err", err.Error()))

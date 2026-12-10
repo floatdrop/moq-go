@@ -410,10 +410,14 @@ func intersect(a, b []registry.LocRange) []registry.LocRange {
 // self-subscription is "identical" to any other (§3.1). Deviation: not while
 // a stitch FETCH for the track to it is in flight, since this request may be
 // that FETCH routed back, and a second one would loop (§4.1); a concurrent
-// FETCH looks the same. Either way the hole is marked unknown (§3.2.2).
+// FETCH looks the same. Either way the hole is marked unknown (§3.2.2). A
+// peer relay's FETCH ([Config.PeerRelay]) stitches from no other relay.
 func (h *sessionHandler) pickFetchUpstream(entry *registry.TrackEntry) *registry.UpstreamSub {
 	for _, u := range entry.CopyUpstream() {
 		if !u.FetchCapable || !u.IsEstablished() || u.Session == nil || goingAway(u.Session) {
+			continue
+		}
+		if h.peerRelay && u.Relay {
 			continue
 		}
 		if u.Session == h.sess && h.tracks.RequestPending(message.TypeFetch, u.Session, entry.FullName.Key()) {

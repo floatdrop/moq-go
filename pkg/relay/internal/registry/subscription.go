@@ -203,6 +203,12 @@ type UpstreamSub struct {
 	// live objects and does not serve FETCH.
 	FetchCapable bool
 
+	// Relay marks an upstream on a relay Discovery resolved rather than on a
+	// publisher of this relay's own: a peer relay's FETCH does not stitch
+	// from it, so two relays carrying a track from each other do not pass a
+	// FETCH back and forth.
+	Relay bool
+
 	// OnDemand marks an upstream subscription the relay itself opened via
 	// SUBSCRIBE to serve downstream subscribers (§7.4 aggregation). Such a
 	// subscription exists only for its downstreams: when the last one
