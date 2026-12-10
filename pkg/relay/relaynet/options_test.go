@@ -105,12 +105,12 @@ func TestDialQUICConfigOption(t *testing.T) {
 
 // TestListenQUICConfigCannotDisableWebTransport pins the one thing Listen does
 // NOT hand to the caller. webtransport.Server.ServeQUICConn refuses any
-// connection missing either DATAGRAM or stream-reset partial delivery — it
-// checks them separately and rejects on the first one absent — so a hook
-// switching them off would leave a listener that still advertises "h3" and still
-// completes TLS, but drops every browser session at the upgrade, with the
-// raw-QUIC half working perfectly and nothing in the relay logging a cause.
-// Listen re-asserts both after the hooks run.
+// connection missing DATAGRAM, stream-reset partial delivery or stream credit
+// release — it checks them separately and rejects on the first one absent — so
+// a hook switching them off would leave a listener that still advertises "h3"
+// and still completes TLS, but drops every browser session at the upgrade, with
+// the raw-QUIC half working perfectly and nothing in the relay logging a cause.
+// Listen re-asserts all three after the hooks run.
 func TestListenQUICConfigCannotDisableWebTransport(t *testing.T) {
 	t.Parallel()
 	const wtPath = "/moq"
@@ -123,6 +123,7 @@ func TestListenQUICConfigCannotDisableWebTransport(t *testing.T) {
 		relaynet.WithQUICConfig(func(c *quic.Config) {
 			c.EnableDatagrams = false
 			c.EnableStreamResetPartialDelivery = false
+			c.RequireStreamCreditRelease = false
 		}))
 	if err != nil {
 		t.Fatalf("Listen: %v", err)

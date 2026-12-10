@@ -64,13 +64,17 @@ func Listen(addr, wtPath string, tlsCfg *tls.Config, logger *slog.Logger, opts .
 	}
 	cfg := configure(opts)
 	qcfg := cfg.quic
-	// Neither of these is the caller's to switch off here, whatever WithQUICConfig
+	// None of these is the caller's to switch off here, whatever WithQUICConfig
 	// asked for: webtransport.Server.ServeQUICConn checks them one at a time and
 	// refuses the connection on the first one missing, so a listener lacking
-	// either would silently serve only half of what it advertises. MOQT can use
-	// both (§11.2, §11.3.2), but neither is what forces the hand here.
+	// any would silently serve only half of what it advertises. MOQT can use
+	// the first two (§11.2, §11.3.2), but none is what forces the hand here.
+	// Stream credit release is webtransport-go's alone: the raw-QUIC half hands
+	// each stream's credit back as it accepts it (quicconn), which keeps quic-go's
+	// default there.
 	qcfg.EnableDatagrams = true
 	qcfg.EnableStreamResetPartialDelivery = true
+	qcfg.RequireStreamCreditRelease = true
 
 	// Not ListenEarly: an early listener yields connections before the handshake
 	// completes, which would break this listener's contract that ALPN is already
@@ -91,7 +95,7 @@ func Listen(addr, wtPath string, tlsCfg *tls.Config, logger *slog.Logger, opts .
 			http.NotFound(w, r)
 		})
 	}
-	// This half is what the two re-asserted fields above are for; see there.
+	// This half is what the re-asserted fields above are for; see there.
 	// ConnContext: the sessions the listener upgrades know their QUIC
 	// connection, and report its figures (session.TransportStats).
 	h3 := &http3.Server{TLSConfig: tlsCfg, Handler: mux, ConnContext: wtconn.ConnContext}

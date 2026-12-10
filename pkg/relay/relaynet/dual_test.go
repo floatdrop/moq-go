@@ -2,9 +2,13 @@ package relaynet_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go"
 
 	"github.com/floatdrop/moq-go/pkg/moqt/session"
 	"github.com/floatdrop/moq-go/pkg/relay/relaynet"
@@ -192,5 +196,109 @@ func testDualListenerDrain(t *testing.T, writers int) {
 	// And Accept must now report closure rather than blocking.
 	if _, err := l.Accept(t.Context()); err == nil {
 		t.Error("Accept on a closed listener returned nil error")
+	}
+}
+
+// TestListenReleasesRawQUICStreamCredit pins that the raw-QUIC half of a
+// [relaynet.Listen] listener keeps granting a peer new streams as old ones
+// complete. webtransport-go refuses a connection whose QUIC config lacks
+// RequireStreamCreditRelease, and the two halves share one config, so a
+// raw-QUIC connection runs with it too: unless the conn hands each stream's
+// credit back, every stream a peer opens counts against its limit forever and
+// the peer stalls after MaxIncomingStreams of them — subgroup streams, one per
+// group, run out in minutes.
+//
+// The limits are lowered to one stream of each kind so that the second stream
+// is the one a missing release would withhold.
+func TestListenReleasesRawQUICStreamCredit(t *testing.T) {
+	t.Parallel()
+
+	tlsCfg, err := relaynet.TLSConfig("", "", relaynet.DualALPNs)
+	if err != nil {
+		t.Fatalf("TLSConfig: %v", err)
+	}
+	l, err := relaynet.Listen("127.0.0.1:0", "/moq", tlsCfg, nil,
+		relaynet.WithQUICConfig(func(c *quic.Config) {
+			c.MaxIncomingStreams = 1
+			c.MaxIncomingUniStreams = 1
+		}))
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	t.Cleanup(func() { l.Close() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	client, err := relaynet.DialQUIC(ctx, l.Addr().String(),
+		relaynet.InsecureClientTLSConfig(relaynet.MOQTQUICALPNs))
+	if err != nil {
+		t.Fatalf("DialQUIC: %v", err)
+	}
+	defer client.CloseWithError(0, "done")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+
+	// openWithin retries open until the listener's MAX_STREAMS for the stream
+	// a completed one left behind arrives.
+	openWithin := func(kind string, open func() error) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			err := open()
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, session.ErrNoStreamCredit) {
+				t.Fatalf("open %s stream: %v", kind, err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("open %s stream: no credit after 2s (credit of a completed stream never released)", kind)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	for i := range 3 {
+		var uni session.SendStream
+		openWithin("uni", func() (err error) { uni, err = client.OpenUniStream(); return err })
+		if _, err := uni.Write([]byte{byte(i)}); err != nil {
+			t.Fatalf("uni %d: Write: %v", i, err)
+		}
+		if err := uni.Close(); err != nil {
+			t.Fatalf("uni %d: Close: %v", i, err)
+		}
+		in, err := server.AcceptUniStream(ctx)
+		if err != nil {
+			t.Fatalf("uni %d: AcceptUniStream: %v", i, err)
+		}
+		if _, err := io.ReadAll(in); err != nil {
+			t.Fatalf("uni %d: read: %v", i, err)
+		}
+	}
+
+	for i := range 3 {
+		var bidi session.Stream
+		openWithin("bidi", func() (err error) { bidi, err = client.OpenStream(); return err })
+		if _, err := bidi.Write([]byte{byte(i)}); err != nil {
+			t.Fatalf("bidi %d: Write: %v", i, err)
+		}
+		if err := bidi.Close(); err != nil {
+			t.Fatalf("bidi %d: Close: %v", i, err)
+		}
+		in, err := server.AcceptStream(ctx)
+		if err != nil {
+			t.Fatalf("bidi %d: AcceptStream: %v", i, err)
+		}
+		if _, err := io.ReadAll(in); err != nil {
+			t.Fatalf("bidi %d: server read: %v", i, err)
+		}
+		if err := in.Close(); err != nil {
+			t.Fatalf("bidi %d: server Close: %v", i, err)
+		}
+		if _, err := io.ReadAll(bidi); err != nil {
+			t.Fatalf("bidi %d: client read: %v", i, err)
+		}
 	}
 }

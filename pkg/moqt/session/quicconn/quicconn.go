@@ -49,11 +49,14 @@ func (c *conn) OpenUniStream() (session.SendStream, error) {
 	return &sendStream{s: s}, nil
 }
 
+// AcceptUniStream accepts the peer's next unidirectional stream, handing its
+// stream credit back at once: see [conn.AcceptStream].
 func (c *conn) AcceptUniStream(ctx context.Context) (session.ReceiveStream, error) {
 	s, err := c.q.AcceptUniStream(ctx)
 	if err != nil {
 		return nil, peerClosed(err)
 	}
+	s.ReleaseStreamCredit()
 	return &recvStream{s: s}, nil
 }
 
@@ -72,11 +75,21 @@ func (c *conn) OpenStream() (session.Stream, error) {
 	return &bidiStream{s: s}, nil
 }
 
+// AcceptStream accepts the peer's next bidirectional stream, handing its
+// stream credit back at once. quic-go grants the peer a new stream once one
+// has both completed and been released, in either order, so releasing on
+// accept keeps quic-go's default — a new stream as soon as one completes — on
+// a connection whose config sets RequireStreamCreditRelease, as one from a
+// listener shared with a WebTransport server must (webtransport-go refuses
+// connections without it). Without the release that connection's peer could
+// open only MaxIncomingStreams streams in all (MaxIncomingUniStreams for
+// unidirectional ones). Elsewhere it is a no-op.
 func (c *conn) AcceptStream(ctx context.Context) (session.Stream, error) {
 	s, err := c.q.AcceptStream(ctx)
 	if err != nil {
 		return nil, peerClosed(err)
 	}
+	s.ReleaseStreamCredit()
 	return &bidiStream{s: s}, nil
 }
 
