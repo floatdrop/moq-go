@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/floatdrop/moq-go/pkg/moqt/session"
@@ -120,6 +121,44 @@ func TestOpenNeverBlocks(t *testing.T) {
 	if _, err := a.OpenUniStream(); !errors.Is(err, session.ErrNoStreamCredit) {
 		t.Fatalf("OpenUniStream past the accept queue = %v, want ErrNoStreamCredit", err)
 	}
+}
+
+// TestRefusedStreamsEnd: a stream that OpenUniStream or OpenStream refuses,
+// for want of credit or because the connection closes during the call, ends
+// on both sides. Nothing is left in the accept queue, and no goroutine waits
+// for a reader; synctest fails the test if one is left blocked.
+func TestRefusedStreamsEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := Pair(0)
+		for range acceptQueue {
+			_, _ = a.OpenUniStream()
+			_, _ = a.OpenStream()
+		}
+		if _, err := a.OpenUniStream(); !errors.Is(err, session.ErrNoStreamCredit) {
+			t.Fatalf("OpenUniStream past the accept queue = %v, want ErrNoStreamCredit", err)
+		}
+		if _, err := a.OpenStream(); !errors.Is(err, session.ErrNoStreamCredit) {
+			t.Fatalf("OpenStream past the accept queue = %v, want ErrNoStreamCredit", err)
+		}
+		_ = a.CloseWithError(0, "done")
+	})
+	synctest.Test(t, func(t *testing.T) {
+		a, b := Pair(0)
+		ca := a.(*conn)
+		ca.mu.Lock()
+		ca.closed = true // close has begun; its cancel has not run yet
+		ca.mu.Unlock()
+		if _, err := a.OpenUniStream(); !errors.Is(err, errConnClosed) {
+			t.Errorf("OpenUniStream as the connection closes = %v, want errConnClosed", err)
+		}
+		if _, err := a.OpenStream(); !errors.Is(err, errConnClosed) {
+			t.Errorf("OpenStream as the connection closes = %v, want errConnClosed", err)
+		}
+		if cb := b.(*conn); len(cb.uniIn)+len(cb.bidiIn) > 0 {
+			t.Errorf("%d refused streams wait to be accepted", len(cb.uniIn)+len(cb.bidiIn))
+		}
+		ca.cancel()
+	})
 }
 
 // waitForgotten waits until s tracks no stream.

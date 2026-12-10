@@ -142,17 +142,17 @@ func (c *conn) OpenUniStream() (session.SendStream, error) {
 		return nil, errConnClosed
 	}
 	s := newUniStream(c.bufSize)
-	select {
-	case c.uniOut <- s:
-	default:
-		return nil, session.ErrNoStreamCredit
-	}
 	if !c.track(s, s.done) {
-		s.CancelRead(0)
-		s.CancelWrite(0)
+		end(s)
 		return nil, errConnClosed
 	}
-	return s, nil
+	select {
+	case c.uniOut <- s:
+		return s, nil
+	default:
+		end(s)
+		return nil, session.ErrNoStreamCredit
+	}
 }
 
 func (c *conn) AcceptUniStream(ctx context.Context) (session.ReceiveStream, error) {
@@ -171,17 +171,26 @@ func (c *conn) OpenStream() (session.Stream, error) {
 		return nil, errConnClosed
 	}
 	mine, peers := newBidiStreamPair(c.bufSize)
-	select {
-	case c.bidiOut <- peers:
-	default:
-		return nil, session.ErrNoStreamCredit
-	}
 	if !c.track(mine, mine.done) || !c.track(peers, peers.done) {
-		mine.CancelRead(0)
-		mine.CancelWrite(0)
+		end(mine, peers)
 		return nil, errConnClosed
 	}
-	return mine, nil
+	select {
+	case c.bidiOut <- peers:
+		return mine, nil
+	default:
+		end(mine, peers)
+		return nil, session.ErrNoStreamCredit
+	}
+}
+
+// end ends streams a refused open made, both their directions, so that no
+// goroutine of theirs waits for a reader.
+func end(streams ...cancellable) {
+	for _, s := range streams {
+		s.CancelRead(0)
+		s.CancelWrite(0)
+	}
 }
 
 func (c *conn) AcceptStream(ctx context.Context) (session.Stream, error) {
