@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/floatdrop/moq-go/pkg/moqt/session"
@@ -381,6 +382,73 @@ func TestRelay_RunGoawaysOnShutdownSignal(t *testing.T) {
 
 // TestRelay_StopReturnsEarlyOnCleanDrain: when the client closes after GOAWAY,
 // Stop returns well before GoawayTimeout.
+// TestRelay_StopEndsSetupWait stops a relay that has accepted a connection
+// whose peer never sends SETUP: Stop waits for it GoawayTimeout at most, the
+// grace a session gets, as the peer may keep the connection alive and
+// silent for good. With no grace, it does not wait.
+func TestRelay_StopEndsSetupWait(t *testing.T) {
+	for _, grace := range []time.Duration{0, time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			l := newPipeListener()
+			r := relay.New(l, relay.Config{GoawayTimeout: grace})
+			startErr := make(chan error, 1)
+			go func() { startErr <- r.Start(t.Context()) }()
+			conn, err := l.Dial()
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+			defer conn.CloseWithError(0, "")
+			synctest.Wait() // the relay awaits the SETUP
+			start := time.Now()
+			if err := r.Stop(t.Context()); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if took := time.Since(start); took > grace {
+				t.Errorf("Stop took %v, want at most the grace, %v", took, grace)
+			}
+			if err := <-startErr; err != nil {
+				t.Fatalf("Start returned: %v", err)
+			}
+		})
+	}
+}
+
+// TestRelay_StopTakesLateSetup: a peer whose SETUP comes after Stop began,
+// within the grace, is a straggler: it gets its GOAWAY, and Stop returns
+// once it drains.
+func TestRelay_StopTakesLateSetup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newPipeListener()
+		r := relay.New(l, relay.Config{GoawayTimeout: time.Second})
+		startErr := make(chan error, 1)
+		go func() { startErr <- r.Start(t.Context()) }()
+		conn, err := l.Dial()
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		synctest.Wait() // the relay awaits the SETUP
+		stopErr := make(chan error, 1)
+		go func() { stopErr <- r.Stop(t.Context()) }()
+		synctest.Wait() // Stop waits for the SETUP
+		sess, err := session.Client(t.Context(), conn)
+		if err != nil {
+			t.Fatalf("session.Client: %v", err)
+		}
+		select {
+		case <-sess.GoawayReceived():
+		case <-sess.Done():
+			t.Fatal("the session ended with no GOAWAY")
+		}
+		_ = sess.Close(0, "migrating away")
+		if err := <-stopErr; err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if err := <-startErr; err != nil {
+			t.Fatalf("Start returned: %v", err)
+		}
+	})
+}
+
 func TestRelay_StopReturnsEarlyOnCleanDrain(t *testing.T) {
 	t.Parallel()
 	const grace = 5 * time.Second // generous; we want to prove Stop is faster than this

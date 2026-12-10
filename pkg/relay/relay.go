@@ -68,6 +68,8 @@ type Config struct {
 	// GoawayTimeout is the grace period the relay grants downstream
 	// sessions to migrate after Stop sends GOAWAY before forcibly closing
 	// them. Zero means "do not send GOAWAY, just close" — useful in tests.
+	// A connection whose SETUP has not come when Stop begins gets the same
+	// grace to send it, and is closed after.
 	GoawayTimeout time.Duration
 
 	// SessionOptions are forwarded to session.Server() for every accepted
@@ -690,7 +692,27 @@ func (r *Relay) Connect(ctx context.Context, opts ...session.Option) (*session.S
 // This method owns the lifecycle: register the Session, run the
 // per-session request / data / datagram loops, and unregister on exit.
 func (r *Relay) handleConn(ctx context.Context, conn session.Conn) {
-	sess, err := session.Server(ctx, conn, r.cfg.SessionOptions...)
+	// A SETUP still awaited as Stop begins gets the grace a session does,
+	// GoawayTimeout, and no more: a peer that keeps its connection alive and
+	// never sends one would hold Stop's join of the handlers for good. One
+	// that comes within it makes a straggler, which addSession drains.
+	setupCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-r.stopCh:
+		case <-setupCtx.Done():
+			return
+		}
+		grace := time.NewTimer(r.cfg.GoawayTimeout)
+		defer grace.Stop()
+		select {
+		case <-grace.C:
+			cancel()
+		case <-setupCtx.Done():
+		}
+	}()
+	sess, err := session.Server(setupCtx, conn, r.cfg.SessionOptions...)
+	cancel()
 	if err != nil {
 		r.log.LogAttrs(ctx, slog.LevelWarn, "relay SETUP failed",
 			slog.String("err", err.Error()))
