@@ -49,15 +49,16 @@ func WithUDPSendWriters(count int) Option {
 // ever naming them, and without the caller having to restate the settings MOQT
 // needs around them.
 //
-// Two of those settings are not the caller's to turn off on a [Listen]: the
-// dual listener's WebTransport half refuses a connection missing either DATAGRAM
-// or stream-reset partial delivery, so Listen re-asserts both after the hooks
-// run. Neither dial entry point does. [DialWebTransport] does not need to —
-// webtransport-go refuses the same omission up front, before any packet is sent.
-// [DialQUIC] has no such guard and none is added here: the config goes straight
-// to quic-go, and a caller who disables DATAGRAM on a cross-relay leg owns the
-// consequence, which is that objects this relay would have sent as datagrams
-// (§11.2) stop crossing that hop with only a Debug line to show for it.
+// Three of those settings are not the caller's to turn off on a [Listen]: the
+// dual listener's WebTransport half refuses a connection missing DATAGRAM,
+// stream-reset partial delivery or stream credit release, so Listen re-asserts
+// all three after the hooks run. [DialWebTransport] turns stream credit release
+// back on too, as webtransport-go's own Dial does, and need not re-assert the
+// other two: webtransport-go refuses their omission up front, before any packet
+// is sent. [DialQUIC] has no such guard and none is added here: the config goes
+// straight to quic-go, and a caller who disables DATAGRAM on a cross-relay leg
+// owns the consequence, which is that objects this relay would have sent as
+// datagrams (§11.2) stop crossing that hop with only a Debug line to show for it.
 func WithQUICConfig(tune func(*quic.Config)) Option {
 	return func(c *config) { tune(c.quic) }
 }

@@ -40,11 +40,17 @@ func Dial(ctx context.Context, d *webtransport.Transport, rawURL string) (sessio
 	}
 	// d.Dial's defaults and checks: it applies them before dialing, and
 	// NewClientConn, which dials nothing, checks only the connection it is
-	// handed, after its handshake.
+	// handed, after its handshake. Like d.Dial, it turns stream credit release
+	// on rather than refusing a config without it: webtransport-go hands a
+	// stream's credit back once the session is done with it.
 	quicCfg := d.QUICConfig
 	switch {
 	case quicCfg == nil:
-		quicCfg = &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true}
+		quicCfg = &quic.Config{
+			EnableDatagrams:                  true,
+			EnableStreamResetPartialDelivery: true,
+			RequireStreamCreditRelease:       true,
+		}
 	case !quicCfg.EnableDatagrams:
 		return nil, errors.New("webtransport: DATAGRAM support required, enable it via QUICConfig.EnableDatagrams")
 	case !quicCfg.EnableStreamResetPartialDelivery:
@@ -52,6 +58,9 @@ func Dial(ctx context.Context, d *webtransport.Transport, rawURL string) (sessio
 			"webtransport: stream reset partial delivery required, " +
 				"enable it via QUICConfig.EnableStreamResetPartialDelivery",
 		)
+	default:
+		quicCfg = quicCfg.Clone()
+		quicCfg.RequireStreamCreditRelease = true
 	}
 	tlsCfg := &tls.Config{}
 	if d.TLSClientConfig != nil {
