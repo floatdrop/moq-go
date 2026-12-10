@@ -2,7 +2,7 @@ module github.com/floatdrop/moq-go
 
 go 1.27
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/Eyevinn/mp4ff v0.62.0
