@@ -44,7 +44,10 @@ go run ./cmd/video -out /tmp/recv.mp4 subscribe # reassembles it and reports del
 For the simpler raw-MOQT case (no MSF/CMSF), swap `video` for `clock`.
 
 `cmd/relay` is one instance. Several instances routing across each other need a
-distributed [`DiscoveryStore`](pkg/relay/discovery).
+distributed [`DiscoveryStore`](pkg/relay/discovery). A backend checks itself
+against the interface's contract with
+[`discoverytest`](pkg/relay/discovery/discoverytest), the suite `MemoryStore`
+runs.
 
 The relay's flags — certificates, health and Prometheus endpoints, Linux UDP
 send batching — are documented in [`cmd/relay/README.md`](cmd/relay/README.md).
