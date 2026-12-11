@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -279,19 +280,21 @@ func TestNamespaceSubscriptionLostPrefixUpdate(t *testing.T) {
 	b := sub.Broker()
 	go func() { _ = b.Serve(t.Context(), nil) }()
 	updated := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
 		if _, err := message.Parse(stream); err != nil {
 			return
 		}
+		cancel()  // the Update gives up once its REQUEST_UPDATE is sent
 		<-updated // answer only after the Update gave up
 		_ = message.Marshal(stream, &message.RequestOK{})
 		_ = message.Marshal(stream, nsDone("b"))
 	}()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, _ = sub.Update(ctx, message.Parameters{
+	if _, err := sub.Update(ctx, message.Parameters{
 		message.TrackNamespacePrefixParam(wire.TrackNamespace{[]byte("ns"), []byte("a")}),
-	})
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Update: %v, want context.Canceled", err)
+	}
 	close(updated)
 	requireStaysOpen(t, cli, 100*time.Millisecond)
 }
@@ -309,14 +312,18 @@ func TestNamespaceSubscriptionLostUpdateShiftsPairing(t *testing.T) {
 	ab := wire.TrackNamespace{[]byte("a"), []byte("b")}
 	gaveUp := make(chan struct{})
 	peer := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
 		defer close(peer)
 		if message.Marshal(stream, &message.Namespace{TrackNamespaceSuffix: ab}) != nil {
 			return
 		}
-		for range 2 { // the abandoned update, then the prefix update
+		for i := range 2 { // the abandoned update, then the prefix update
 			if _, err := message.Parse(stream); err != nil {
 				return
+			}
+			if i == 0 {
+				cancel() // the first Update gives up once it is sent
 			}
 		}
 		<-gaveUp
@@ -325,9 +332,9 @@ func TestNamespaceSubscriptionLostUpdateShiftsPairing(t *testing.T) {
 		_ = message.Marshal(stream, &message.RequestOK{})                             // the prefix update's
 	}()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, _ = sub.Update(ctx, nil)
+	if _, err := sub.Update(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the first Update: %v, want context.Canceled", err)
+	}
 	close(gaveUp)
 	ctx2, cancel2 := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel2()

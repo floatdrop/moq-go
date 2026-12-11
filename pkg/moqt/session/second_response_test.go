@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -128,16 +129,21 @@ func TestLateUpdateAnswerKeepsSession(t *testing.T) {
 	go func() { _ = b.Serve(t.Context(), nil) }()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	gaveUp := make(chan struct{})
 	answered := make(chan struct{})
 	go func() {
 		defer close(answered)
 		if _, err := message.Parse(pub); err != nil {
 			return
 		}
+		cancel() // the Update gives up once its REQUEST_UPDATE is sent
+		<-gaveUp
 		_ = message.Marshal(pub, &message.RequestOK{})
 	}()
-	_, _ = b.Update(ctx, nil)
+	if _, err := b.Update(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Update: %v, want context.Canceled", err)
+	}
+	close(gaveUp)
 	<-answered
 	requireStaysOpen(t, cli, 100*time.Millisecond)
 }

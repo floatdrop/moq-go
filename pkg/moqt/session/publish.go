@@ -391,8 +391,14 @@ func (s *Session) OpenPublish(m *message.Publish) (Stream, error) {
 // AwaitPublishOK reads the response to a PUBLISH sent with
 // [Session.OpenPublish], with the checks [Session.Publish] applies (§9.3,
 // §9.20.1). REQUEST_ERROR is returned as a *RequestRejectedError. The stream
-// stays open either way.
+// stays open either way. A ctx done before the call fails it with ctx.Err(),
+// though the response is there to read, and resets the read side, as a ctx
+// that ends while it waits does.
 func (s *Session) AwaitPublishOK(ctx context.Context, stream Stream) (*message.RequestOK, error) {
+	if err := ctx.Err(); err != nil {
+		stream.CancelRead(uint64(moqt.StreamResetCancelled))
+		return nil, fmt.Errorf("moqt/session: read PUBLISH response: %w", err)
+	}
 	resp, err := s.readResponse(ctx, stream)
 	if err != nil {
 		return nil, fmt.Errorf("moqt/session: read PUBLISH response: %w", err)

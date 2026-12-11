@@ -195,8 +195,10 @@ func TestSubscribe_ContextCancelUnblocksResponseWait(t *testing.T) {
 	client, server := openPairWithLimits(t, -1)
 
 	// Server accepts the request and holds it open without ever replying.
+	accepted := make(chan struct{})
 	var srvWG sync.WaitGroup
 	srvWG.Go(func() {
+		defer close(accepted)
 		// AcceptRequest reads the SUBSCRIBE (which unblocks the client's write);
 		// we then deliberately never send SUBSCRIBE_OK / REQUEST_ERROR.
 		_, _ = server.AcceptRequest(t.Context())
@@ -216,8 +218,10 @@ func TestSubscribe_ContextCancelUnblocksResponseWait(t *testing.T) {
 		resCh <- result{err: err}
 	}()
 
-	// Cancelling makes the blocked response read return; the call must surface
+	// Cancelling once the SUBSCRIBE is sent (a ctx done before the call sends
+	// nothing) makes the blocked response read return; the call must surface
 	// context.Canceled rather than hang.
+	<-accepted
 	cancel()
 
 	select {

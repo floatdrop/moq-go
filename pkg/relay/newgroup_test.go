@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/floatdrop/moq-go/pkg/moqt"
 	"github.com/floatdrop/moq-go/pkg/moqt/message"
 	"github.com/floatdrop/moq-go/pkg/relay"
 )
@@ -65,6 +66,64 @@ func TestNewGroupRequest_ForwardedUpstreamOnUpdate(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("relay did not forward NEW_GROUP_REQUEST upstream within 2s")
+	}
+}
+
+// TestNewGroupRequest_ForwardedThoughRequesterLeaves: a NEW_GROUP_REQUEST the
+// relay recorded as outstanding goes upstream though the session that asked
+// ends first. Recorded but not sent, it would cover later ones of no greater
+// value (§9.20.19), which would then not reach the publisher either.
+func TestNewGroupRequest_ForwardedThoughRequesterLeaves(t *testing.T) {
+	reached := make(chan struct{})
+	defer relay.SetTestHookBeforeNewGroupUpstream(func(ctx context.Context) {
+		close(reached)
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			t.Error("the requester's session ended, but not its handler's ctx")
+		}
+	})()
+
+	pubSess, teardown := connectRelay(t, relay.Config{})
+	defer teardown()
+	pubStream, err := pubSess.Publish(t.Context(), &message.Publish{
+		Namespace:       ns("video"),
+		Name:            []byte("cam1"),
+		TrackAlias:      7,
+		TrackProperties: dynamicGroupsProperties(1),
+	})
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	defer pubStream.Close()
+	gotNewGroup := watchUpstreamNewGroup(t, pubStream)
+
+	subSess := dialAnotherClient(t, pubSess)
+	subStream, err := subSess.Subscribe(t.Context(), &message.Subscribe{
+		Namespace: ns("video"),
+		Name:      []byte("cam1"),
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	go func() {
+		_, _ = subSess.UpdateRequest(t.Context(), subStream,
+			message.Parameters{message.NewGroupRequestParam(5)})
+	}()
+	select {
+	case <-reached:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the relay did not record the NEW_GROUP_REQUEST")
+	}
+	_ = subSess.Close(moqt.SessionNoError, "leaving")
+
+	select {
+	case v := <-gotNewGroup:
+		if v != 5 {
+			t.Fatalf("upstream NEW_GROUP_REQUEST = %d, want 5", v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the relay did not forward NEW_GROUP_REQUEST upstream within 2s")
 	}
 }
 

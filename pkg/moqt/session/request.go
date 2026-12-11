@@ -695,8 +695,8 @@ func writeFirst(stream Stream, first message.Message) (Stream, error) {
 // ctx.Err(). A malformed message closes the session with PROTOCOL_VIOLATION.
 //
 // A cancellation landing between a successful Parse and stop() still resets
-// the read side; callers' contexts are session-lifetime, so this only happens
-// during shutdown.
+// the read side, and the message is returned: a call whose ctx ends just as
+// its response is read succeeds, on a stream that reads nothing after it.
 func (s *Session) readResponse(ctx context.Context, stream Stream) (message.Message, error) {
 	stop := context.AfterFunc(ctx, func() {
 		stream.CancelRead(uint64(moqt.StreamResetCancelled))
@@ -714,13 +714,14 @@ func (s *Session) readResponse(ctx context.Context, stream Stream) (message.Mess
 }
 
 // awaitRequestResponse opens a request stream for m and awaits the initial
-// response. An OK is handed to onOK, which then owns the stream; REQUEST_ERROR
-// (§12.3) becomes a *RequestRejectedError; anything else is an error, and for
-// SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS also closes the session (§4.2,
-// §3.6). On either failure the stream is closed. One GOAWAY ahead of the
-// response is checked, the response still awaited, and the GOAWAY put back as
-// the stream's first follow-up (§9.2), bar where the response must come
-// first.
+// response. A ctx done before the call fails it with ctx.Err(): m is not sent
+// and takes no Request ID. An OK is handed to onOK, which then owns the
+// stream; REQUEST_ERROR (§12.3) becomes a *RequestRejectedError; anything else
+// is an error, and for SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS also closes
+// the session (§4.2, §3.6). On either failure the stream is closed. One GOAWAY
+// ahead of the response is checked, the response still awaited, and the
+// GOAWAY put back as the stream's first follow-up (§9.2), bar where the
+// response must come first.
 func awaitRequestResponse[OK message.Message, R any](
 	ctx context.Context,
 	s *Session,
@@ -728,6 +729,9 @@ func awaitRequestResponse[OK message.Message, R any](
 	onOK func(stream Stream, ok OK) (R, error),
 ) (R, error) {
 	var zero R
+	if err := ctx.Err(); err != nil {
+		return zero, fmt.Errorf("moqt/session: %s not sent: %w", m.Type(), err)
+	}
 	stream, err := s.openAllocRequest(m)
 	if err != nil {
 		return zero, err
@@ -813,7 +817,8 @@ func replayMessage(stream Stream, m message.Message) Stream {
 // UpdateRequest sends a REQUEST_UPDATE (§9.5) with a fresh Request ID (§6.4.2.1)
 // on an established request stream and awaits its REQUEST_OK or REQUEST_ERROR
 // (*RequestRejectedError). params carries only the fields to change. The
-// stream is left open either way.
+// stream is left open either way. A ctx done before the call fails it with
+// ctx.Err(), and nothing is sent.
 //
 // UpdateRequest reads the response directly, so it MUST NOT run concurrently
 // with another reader of the stream; use [RequestBroker.Update] when the
@@ -823,6 +828,9 @@ func (s *Session) UpdateRequest(
 	stream Stream,
 	params message.Parameters,
 ) (*message.RequestOK, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("moqt/session: REQUEST_UPDATE not sent: %w", err)
+	}
 	if err := message.Marshal(stream, &message.RequestUpdate{
 		RequestID:  s.AllocRequestID(),
 		Parameters: params,

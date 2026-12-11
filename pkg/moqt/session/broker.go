@@ -281,7 +281,8 @@ func (s *Session) mapUpdateResponse(msg message.Message) (*message.RequestOK, er
 // [RequestBroker.Serve] reader. params carries only the fields to change;
 // any parameter omitted keeps its prior value on the peer.
 //
-// A REQUEST_ERROR is surfaced as a *RequestRejectedError. On ctx expiry the
+// A REQUEST_ERROR is surfaced as a *RequestRejectedError. A ctx done before
+// the call fails it with ctx.Err(), and nothing is sent. On ctx expiry the
 // waiter is removed from the queue, so a peer that never answers cannot
 // permanently shift response routing for later updates. (If the response is
 // merely late, routing for updates written after the removal shifts by one —
@@ -291,6 +292,9 @@ func (s *Session) mapUpdateResponse(msg message.Message) (*message.RequestOK, er
 // lock and is not ctx-bounded — a peer that stalls stream flow control
 // blocks Update until the session dies and errors the write.
 func (b *RequestBroker) Update(ctx context.Context, params message.Parameters) (*message.RequestOK, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("moqt/session: REQUEST_UPDATE not sent: %w", err)
+	}
 	ch := make(chan updateResult, 1)
 
 	b.mu.Lock()

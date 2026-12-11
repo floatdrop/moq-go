@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"time"
 
 	"github.com/floatdrop/moq-go/pkg/moqt/track"
@@ -33,6 +34,16 @@ func SetTestHookBeforeDownstreamRegistered(hook func(track.FullTrackName)) (rest
 	prev := testHookBeforeDownstreamRegistered.Load()
 	testHookBeforeDownstreamRegistered.Store(&hook)
 	return func() { testHookBeforeDownstreamRegistered.Store(prev) }
+}
+
+// SetTestHookBeforeNewGroupUpstream installs hook, to be called once a
+// NEW_GROUP_REQUEST is recorded outstanding and before it goes upstream, and
+// returns a function restoring the previous value. See
+// [testHookBeforeNewGroupUpstream].
+func SetTestHookBeforeNewGroupUpstream(hook func(context.Context)) (restore func()) {
+	prev := testHookBeforeNewGroupUpstream.Load()
+	testHookBeforeNewGroupUpstream.Store(&hook)
+	return func() { testHookBeforeNewGroupUpstream.Store(prev) }
 }
 
 // SetTestHookBeforeFill installs hook, to be called as a fill is about to be

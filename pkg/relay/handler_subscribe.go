@@ -21,6 +21,11 @@ import (
 // registered, to hold that window open.
 var testHookBeforeDownstreamRegistered atomic.Pointer[func(track.FullTrackName)]
 
+// testHookBeforeNewGroupUpstream, when set by a test, runs once a
+// NEW_GROUP_REQUEST is recorded outstanding and before it goes upstream,
+// with the ctx of the downstream session's handler.
+var testHookBeforeNewGroupUpstream atomic.Pointer[func(context.Context)]
+
 // handleSubscribe implements the SUBSCRIBE flow (§7.4, §9.6): authorize,
 // serve from an Established upstream or establish one on demand (see
 // [sessionHandler.acquireUpstream]), else reject with
@@ -293,7 +298,10 @@ func (h *sessionHandler) handleSubscribeUpdate(
 
 // propagateNewGroupUpstream forwards a downstream NEW_GROUP_REQUEST to each
 // upstream as a REQUEST_UPDATE when §9.20.19 calls for it (see
-// [registry.TrackEntry.ConsiderNewGroupRequest]).
+// [registry.TrackEntry.ConsiderNewGroupRequest]). Not bound to ctx (each
+// round trip is bounded by [registry.UpstreamSub.Update]): the request is
+// recorded outstanding first, so one whose downstream left unsent would
+// cover later ones that then never reach the publisher.
 func (h *sessionHandler) propagateNewGroupUpstream(
 	ctx context.Context,
 	fullName track.FullTrackName,
@@ -314,12 +322,15 @@ func (h *sessionHandler) propagateNewGroupUpstream(
 	if !entry.ConsiderNewGroupRequest(value, dynamic) {
 		return
 	}
+	if hook := testHookBeforeNewGroupUpstream.Load(); hook != nil {
+		(*hook)(ctx)
+	}
 
 	for _, up := range entry.CopyUpstream() {
 		if !up.IsEstablished() {
 			continue
 		}
-		resp, err := up.Update(ctx, message.Parameters{message.NewGroupRequestParam(value)})
+		resp, err := up.Update(context.WithoutCancel(ctx), message.Parameters{message.NewGroupRequestParam(value)})
 		if err != nil {
 			h.log.LogAttrs(ctx, slog.LevelDebug, "upstream NEW_GROUP_REQUEST REQUEST_UPDATE failed",
 				slog.String("err", err.Error()))
