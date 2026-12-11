@@ -70,6 +70,11 @@ func (h *sessionHandler) handlePublish(ctx context.Context, req *session.Request
 		}
 		return
 	}
+	// Held past the PUBLISH's end for the streams still coming (§9.9; see
+	// [awaitLateStreams]).
+	bound, _ := h.sess.LookupInboundTrack(msg.TrackAlias)
+	release := h.sess.HoldInboundTrackAlias(msg.TrackAlias)
+	h.tracks.HoldStreams(h.sess, bound.Binding)
 	if hook := testHookAfterAliasRegistered.Load(); hook != nil {
 		(*hook)(fullName)
 	}
@@ -100,13 +105,22 @@ func (h *sessionHandler) handlePublish(ctx context.Context, req *session.Request
 			slog.String("err", err.Error()))
 		h.tracks.RemoveUpstream(fullName, sub.ID)
 		h.sess.UnregisterInboundTrackAlias(msg.TrackAlias)
+		release()
+		h.tracks.ForgetStreams(h.sess, bound.Binding)
 		return
 	}
 	defer func() {
 		h.log.LogAttrs(ctx, slog.LevelDebug, "PUBLISH stream ended, removing upstream",
 			slog.String("name", string(msg.Name)))
-		h.tracks.RemoveUpstream(fullName, sub.ID)
+		// The publication is Terminated: the publisher may bind the alias anew
+		// (§3.1.3), and until it does the hold routes the late streams.
 		h.sess.UnregisterInboundTrackAlias(msg.TrackAlias)
+		toldLate := h.tracks.RemoveUpstreamThen(fullName, sub.ID, func() {
+			awaitLateStreams(h.tracks, sub, bound.Binding)
+		})
+		release()
+		h.tracks.ForgetStreams(h.sess, bound.Binding)
+		h.reofferTrack(entry, toldLate)
 	}()
 	h.log.LogAttrs(ctx, slog.LevelDebug, "PUBLISH accepted, waiting for publisher",
 		slog.String("name", string(msg.Name)))
@@ -133,6 +147,22 @@ func (h *sessionHandler) handlePublish(ctx context.Context, req *session.Request
 func (h *sessionHandler) forwardToTrackSubscribers(entry *registry.TrackEntry) {
 	for _, sub := range h.names.MatchSubscribers(entry.FullName.Namespace) {
 		if sub.WantsTracks && sub.ForwardTrack != nil {
+			sub.ForwardTrack(sub, entry)
+		}
+	}
+}
+
+// reofferTrack offers entry's track again to the SUBSCRIBE_TRACKS holders
+// whose subscription of it [registry.TrackRegistry.RemoveUpstreamThen] told
+// late (§3.6): an upstream that came during the hold found it still running,
+// and offered them none.
+func (h *sessionHandler) reofferTrack(entry *registry.TrackEntry, toldLate []*registry.DownstreamSub) {
+	if len(toldLate) == 0 || !hasEstablishedUpstream(entry) {
+		return
+	}
+	for _, sub := range h.names.MatchSubscribers(entry.FullName.Namespace) {
+		told := slices.ContainsFunc(toldLate, func(d *registry.DownstreamSub) bool { return d.Session == sub.Session })
+		if told && sub.WantsTracks && sub.ForwardTrack != nil {
 			sub.ForwardTrack(sub, entry)
 		}
 	}

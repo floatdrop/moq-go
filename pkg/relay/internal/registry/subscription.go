@@ -238,8 +238,8 @@ func (u *UpstreamSub) SetPublishDone(pd *message.PublishDone) {
 	u.mu.Unlock()
 }
 
-// publishDone returns what [UpstreamSub.SetPublishDone] recorded.
-func (u *UpstreamSub) publishDone() *message.PublishDone {
+// PublishDone returns what [UpstreamSub.SetPublishDone] recorded.
+func (u *UpstreamSub) PublishDone() *message.PublishDone {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 	return u.done

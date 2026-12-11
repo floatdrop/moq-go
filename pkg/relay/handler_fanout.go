@@ -150,6 +150,20 @@ func (s *subgroupWriterSet) leave(reset bool, code moqt.StreamResetCode, covers 
 	}
 }
 
+// fedWriters returns the writers an Object was enqueued to: a contributor
+// that leaves while others still feed the Subgroup waits for their first
+// open (see [awaitStarted]), not for writers with nothing to open. The
+// caller holds sg.Mu.
+func (s *subgroupWriterSet) fedWriters() []*subgroupWriter {
+	var ws []*subgroupWriter
+	for _, w := range s.writers {
+		if w != nil && w.fed {
+			ws = append(ws, w)
+		}
+	}
+	return ws
+}
+
 // outcome reports whether the merged streams end with a reset, and with which
 // code, once every contributor has left. §11.3.2: "If a sender closes the
 // stream before delivering all such objects to the QUIC stream, it MUST reset
@@ -287,6 +301,33 @@ const (
 	maxEarlyStreams = 32
 )
 
+// lateStreamWait bounds how long the relay waits for the streams an
+// upstream's PUBLISH_DONE counts before it tells its subscribers. §9.9's
+// subscriber "SHOULD set a timer of at least the larger of
+// SUBGROUP_DELIVERY_TIMEOUT or OBJECT_DELIVERY_TIMEOUT", and "MAY discard
+// subscription state earlier, at the cost of potentially not delivering some
+// late objects": the relay takes the MAY, with a fixed bound, so that a
+// publisher's long timeouts, or a counted stream reset before its header,
+// cannot hold the subscribers' PUBLISH_DONE back longer.
+const lateStreamWait = 5 * time.Second
+
+// awaitLateStreams waits, once up's request stream has ended, until the
+// relay has forwarded the streams up's PUBLISH_DONE counts, which come under
+// its alias's binding, so that its subscribers get them before their own
+// PUBLISH_DONE; lateStreamWait at most, or until up's session ends. A count
+// the publisher was "unable to set" (§9.9) is not waited for, so the alias
+// is released: a stream under it may as well be the next Track's, which the
+// publisher may bind once the subscription's streams are closed (§3.1.3).
+func awaitLateStreams(tracks *registry.TrackRegistry, up *registry.UpstreamSub, binding uint64) {
+	done := up.PublishDone()
+	if done == nil || done.StreamCount == math.MaxUint64 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lateStreamWait)
+	defer cancel()
+	tracks.Streams(up.Session, binding).Await(ctx, done.StreamCount, up.Session.Done())
+}
+
 // testHookEarlyStreamWaiting, when set, runs as a subgroup stream starts
 // waiting for its Track Alias, so a test can send the SUBSCRIBE_OK only once
 // the stream is known to have arrived first.
@@ -349,6 +390,12 @@ func (h *sessionHandler) runFanout(ctx context.Context, stream *session.Incoming
 		stream.Cancel(moqt.StreamResetInternalError)
 		return
 	}
+	// The upstream's PUBLISH_DONE ends it once this stream is forwarded (see
+	// [awaitLateStreams]).
+	tally := h.tracks.Streams(h.sess, in.Binding)
+	tally.Taken()
+	forwarded := sync.OnceFunc(tally.Forwarded)
+	defer forwarded()
 
 	// §11.3.1: a header without a Priority byte inherits the alias's
 	// DEFAULT_PUBLISHER_PRIORITY (§10.4). Resolve it once so the cache, FETCH,
@@ -424,7 +471,10 @@ func (h *sessionHandler) runFanout(ctx context.Context, stream *session.Incoming
 		set.leave(inboundReset, inboundResetCode, covers, coverFrom)
 		last := entry.ReleaseSubgroup(sgKey)
 		if !last {
+			ws := set.fedWriters()
 			sg.Mu.Unlock()
+			awaitStarted(ws)
+			forwarded()
 			return // other upstreams still feed this Subgroup — leave writers up.
 		}
 		reset, code := set.outcome()
@@ -443,6 +493,8 @@ func (h *sessionHandler) runFanout(ctx context.Context, stream *session.Incoming
 			ws = append(ws, w)
 		}
 		sg.Mu.Unlock()
+		awaitStarted(ws)
+		forwarded()
 		joinWriters(ws)
 	}()
 
@@ -819,6 +871,7 @@ func (h *sessionHandler) openWriterForSub(
 		inboxDone:           inboxDone,
 		inboxPool:           h.subgroupInboxes,
 		done:                make(chan struct{}),
+		started:             make(chan struct{}),
 		log:                 h.log,
 		metrics:             h.metrics,
 		ref:                 ref,
@@ -876,6 +929,15 @@ type subgroupWriter struct {
 	// pubTimeouts with [fwdObject.pubTimeouts] once that is set.
 	pubTimeouts message.DeliveryTimeouts
 	subTimeouts message.DeliveryTimeouts
+
+	// started is closed once run has reserved its first open (see
+	// [subgroupWriter.openCounted]), or ended: what it writes then goes on a
+	// stream its subscription counts (§9.9). fed is set
+	// once an Object was enqueued; guarded by sg.Mu, which publish's callers
+	// hold.
+	started     chan struct{}
+	startedOnce sync.Once
+	fed         bool
 
 	closeOnce        sync.Once
 	dropsMu          sync.Mutex
@@ -996,6 +1058,7 @@ func (w *subgroupWriter) publish(fwd fwdObject) {
 	fwd.enqueuedAt = time.Now()
 	select {
 	case w.inbox <- fwd:
+		w.fed = true
 		w.dropsMu.Unlock()
 		w.metrics.ObjectForwarded(w.ref, w.hdr.SubgroupID)
 	default:
@@ -1076,6 +1139,7 @@ func (w *subgroupWriter) dropOut() {
 // draining, so publish never blocks.
 func (w *subgroupWriter) run() {
 	defer close(w.done)
+	defer w.markStarted()
 	defer w.releaseInbox()
 	defer w.unwatchSub()
 
@@ -1346,9 +1410,13 @@ func isNextObject(fwd fwdObject, prevID uint64, dropped bool) bool {
 }
 
 // openCounted opens a subgroup stream, counting it for the §9.9 Stream
-// Count; it fails once the subscription has terminated.
+// Count; it fails once the subscription has terminated. The writer has
+// started once the open is reserved, or refused: the subscription's
+// PUBLISH_DONE waits for a reserved open and counts it.
 func (w *subgroupWriter) openCounted(hdr message.SubgroupHeader) (*session.OutgoingSubgroupStream, error) {
-	if !w.sub.BeginStream() {
+	begun := w.sub.BeginStream()
+	w.markStarted()
+	if !begun {
 		return nil, errSubscriptionTerminated
 	}
 	out, err := w.sub.Session.OpenSubgroupContext(w.ctx, hdr)
@@ -1397,6 +1465,36 @@ func (w *subgroupWriter) joinTimeout() time.Duration {
 		return w.maxLag
 	}
 	return defaultWriterJoinTimeout
+}
+
+// markStarted closes started, once.
+func (w *subgroupWriter) markStarted() {
+	w.startedOnce.Do(func() {
+		if w.started != nil {
+			close(w.started)
+		}
+	})
+}
+
+// awaitStarted waits until each of ws has reserved its first open, or ended,
+// one join timeout at most: each subscriber's stream is then counted for its
+// PUBLISH_DONE (§9.9), which need not wait for another's to drain.
+func awaitStarted(ws []*subgroupWriter) {
+	if len(ws) == 0 {
+		return
+	}
+	t := time.NewTimer(ws[0].joinTimeout())
+	defer t.Stop()
+	for _, w := range ws {
+		if w.started == nil {
+			continue
+		}
+		select {
+		case <-w.started:
+		case <-t.C:
+			return
+		}
+	}
 }
 
 // joinWriters waits for every writer to finish after close. A writer wedged

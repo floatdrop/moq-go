@@ -100,9 +100,15 @@ type Session struct {
 	// a DUPLICATE_TRACK_ALIAS session error.
 	inboundAliases map[uint64]InboundTrack
 
-	// inboundAliasRefs counts the registrations of each alias. Protected by
-	// mu.
+	// inboundAliasRefs counts the registrations of each alias, 0 for one
+	// only held. Protected by mu.
 	inboundAliasRefs map[uint64]int
+
+	// inboundAliasHolds counts the holds of each alias's binding (see
+	// [Session.HoldInboundTrackAlias]), and lastBinding numbers the bindings.
+	// Protected by mu.
+	inboundAliasHolds map[uint64]int
+	lastBinding       uint64
 
 	// aliasRegistered is closed and replaced each time a new alias is bound,
 	// waking awaitInboundTrack. Protected by mu.
@@ -178,6 +184,7 @@ func open(ctx context.Context, conn Conn, opts []Option, r role) (*Session, erro
 		done:                          make(chan struct{}),
 		inboundAliases:                make(map[uint64]InboundTrack),
 		inboundAliasRefs:              make(map[uint64]int),
+		inboundAliasHolds:             make(map[uint64]int),
 		aliasRegistered:               make(chan struct{}),
 		knownMandatoryTrackProperties: cfg.knownMandatoryTrackProperties,
 		tokenCache:                    NewTokenCache(cfg.maxAuthTokenCacheSize),

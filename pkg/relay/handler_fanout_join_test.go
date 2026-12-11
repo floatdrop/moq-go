@@ -105,3 +105,28 @@ func TestSubgroupWriter_JoinUnwedgesBlockedWrite(t *testing.T) {
 		joinOrFatal(t, w)
 	})
 }
+
+// TestSubgroupWriterSet_AwaitFedStarted: a contributor leaving a Subgroup
+// others still feed waits for the first open of the writers it was given
+// Objects for, not for one given none, nor for a subscriber without one.
+func TestSubgroupWriterSet_AwaitFedStarted(t *testing.T) {
+	t.Parallel()
+	unfed := &subgroupWriter{started: make(chan struct{})}
+	fed := &subgroupWriter{started: make(chan struct{})}
+	close(fed.started)
+	set := &subgroupWriterSet{writers: map[*registry.DownstreamSub]*subgroupWriter{
+		new(registry.DownstreamSub): nil,
+		new(registry.DownstreamSub): unfed,
+		new(registry.DownstreamSub): fed,
+	}}
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		awaitStarted(set.fedWriters())
+	}()
+	select {
+	case <-waited:
+	case <-time.After(time.Second):
+		t.Fatal("waited for a writer given no Object")
+	}
+}

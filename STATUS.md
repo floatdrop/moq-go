@@ -82,7 +82,7 @@ By package, bottom-up along the dependency stack:
 | 3.1     | Subscriptions                    | DONE   | Subscribe/Publish/OK/Error state machine in `subscribe.go` and `publish.go`. A second response to this side's SUBSCRIBE or PUBLISH closes the session with PROTOCOL_VIOLATION: a SUBSCRIBE_OK on a `Subscription`'s broker, and a REQUEST_OK / REQUEST_ERROR on any broker before this side sent an Update (after one it may answer an Update that gave up); see §9.5. |
 | 3.1.1   | Pausing subscriptions            | DONE   | FORWARD=0 pauses delivery and FORWARD=1 resumes it, set by the SUBSCRIBE or PUBLISH and changed by REQUEST_UPDATE; control messages flow regardless. |
 | 3.1.2   | Subscription state management    | DONE   | REQUEST_ERROR / STOP_SENDING / PUBLISH_DONE handling + cleanup. The relay resets a cancelled subscription's open subgroup and fill streams. |
-| 3.1.3   | Track alias                      | DONE   | In subgroup header + datagram; validated. A SUBSCRIBE_OK or PUBLISH reusing the alias of a different registered Track closes the session with DUPLICATE_TRACK_ALIAS (`Session.RegisterInboundTrack`). A `Subscription` or `IncomingPublication` releases its alias once Terminated (§3.1): on its own or its broker's `Close`, when the publisher's FIN is read through it or its broker's `Serve`, or when `Serve` cancels the stream. |
+| 3.1.3   | Track alias                      | DONE   | In subgroup header + datagram; validated. A SUBSCRIBE_OK or PUBLISH reusing the alias of a different registered Track closes the session with DUPLICATE_TRACK_ALIAS (`Session.RegisterInboundTrack`). A `Subscription` or `IncomingPublication` releases its alias once Terminated (§3.1): on its own or its broker's `Close`, when the publisher's FIN is read through it or its broker's `Serve`, or when `Serve` cancels the stream. The relay holds a released alias for the streams a PUBLISH_DONE still counts (§9.9); its subscription is no longer Established, so a registration for another Track then binds it anew without DUPLICATE_TRACK_ALIAS, and one for the same Track shares it (`Session.HoldInboundTrackAlias`). |
 | 3.1.3.1 | Unknown track alias              | PARTIAL | A subgroup stream whose Track Alias is not bound yet is held unread (MAY buffer): `session.Demux` parks it, count-bounded; the relay waits up to 1 s (`IncomingSubgroupStream.AwaitInboundTrack`, at most 32 streams per session, the rest reset with EXCESSIVE_LOAD). A datagram for an unknown alias is dropped. The MUST to give control streams connection flow control first is not met by the bundled transports, so enough early data can delay the SUBSCRIBE_OK until the relay's wait runs out and the streams are reset. |
 | 3.1.4   | Largest Object                   | DONE   | Advances on an Object's first byte: the relay on reading its header (`IncomingSubgroupStream.ReadObjectHeader`), a `Publication` as an Object's write begins or a datagram is sent through `Publication.SendDatagram`. Reported in SUBSCRIBE_OK, PUBLISH, REQUEST_UPDATE_OK and TRACK_STATUS_OK, so it can name an Object still arriving; Next Object and Next Group follow from it. See Limitations for the readings taken. |
 | 3.2     | Fetch                            | DONE   | Standalone FETCH (fill fetch streams replaced Joining FETCH in draft-20). Start beyond Largest Object, or no Objects published, is INVALID_RANGE; the range defaults to {0,0} through Largest Object. An Object in range the relay is still receiving is waited for, within FILL_TIMEOUT, and delivered in full (`registry.InFlight`); one still arriving when the budget runs out is an End of Timed-Out Range, and one abandoned mid-payload is waited for on another copy still arriving, else served from the cache, else asked of the upstream FETCH or marked End of Unknown Range. |
@@ -186,7 +186,7 @@ By package, bottom-up along the dependency stack:
 | 9.6     | SUBSCRIBE                     | 0x03   | DONE   | |
 | 9.7     | SUBSCRIBE_OK                  | 0x04   | DONE   | Registers inbound track alias. |
 | 9.8     | PUBLISH                       | 0x1D   | DONE   | |
-| 9.9     | PUBLISH_DONE                  | 0x0B   | DONE   | Sent once every stream of the subscription has closed and no datagram send is in progress, with the exact Stream Count; written on its own goroutine, so subscribers do not wait on each other. When a track's last upstream ends, its PUBLISH_DONE code reaches subscribers if it is about the track (TRACK_ENDED, MALFORMED_TRACK); codes about the relay's own upstream subscription become INTERNAL_ERROR. Session `Publication.Done` resets the subgroups still open with CANCELLED, refuses later opens and writes (`ErrPublicationEnded`), and counts every subgroup opened, however the opens race it. |
+| 9.9     | PUBLISH_DONE                  | 0x0B   | DONE   | Sent once every stream of the subscription has closed and no datagram send is in progress, with the exact Stream Count; written on its own goroutine, so subscribers do not wait on each other. When an upstream's PUBLISH_DONE comes before the streams it counts, the relay forwards them first, waiting 5 s at most: until each subscriber's stream for them is opened, not written, so a subscriber that does not read holds back no other. When a track's last upstream ends, its PUBLISH_DONE code reaches subscribers if it is about the track (TRACK_ENDED, MALFORMED_TRACK); codes about the relay's own upstream subscription become INTERNAL_ERROR. Session `Publication.Done` resets the subgroups still open with CANCELLED, refuses later opens and writes (`ErrPublicationEnded`), and counts every subgroup opened, however the opens race it. |
 | 9.10    | PUBLISH_STATE_NOTIFY          | 0x22   | DONE   | Only the publisher may send it; enforced by brokers and the relay. |
 | 9.11    | FETCH                         | 0x16   | DONE   | The range rides in LOCATION_FILTER; see §3.2 above. |
 | 9.12    | FETCH_OK                      | 0x18   | DONE   | End Location is inclusive. The relay sets End Of Track when the End Location is the Object an END_OF_TRACK status made the Track's final one; it does not learn a Track's end from an upstream FETCH_OK's End Of Track. An End Location before the FETCH's Start closes the session. A Start relative to the Largest Object is compared through End ≤ Largest; an End of {0,0} is let through, as it cannot be told apart from "no content yet". |
@@ -406,6 +406,25 @@ Known protocol gaps, roughly ordered by how load-bearing they are:
   the fanout writer's drain limit resets them, a fill fetch stream until the
   session ends (fill writes have no deadline). The goroutine that writes
   PUBLISH_DONE is not joined by `Relay.Stop`; it ends when its session does.
+- **An upstream's late streams are awaited 5 s at most (§9.9)** — the draft's
+  subscriber "SHOULD set a timer of at least the larger of
+  SUBGROUP_DELIVERY_TIMEOUT or OBJECT_DELIVERY_TIMEOUT" before it gives up on
+  the streams a PUBLISH_DONE counts, and "MAY discard subscription state
+  earlier, at the cost of potentially not delivering some late objects". The
+  relay takes the MAY: it waits a fixed 5 s, so that a publisher's long
+  timeouts do not hold its subscribers' PUBLISH_DONE back longer. A counted
+  stream reset before its header takes all of it. A Stream Count of 2^64-1,
+  which the publisher was "unable to set", is not waited for, and the alias
+  is not held: a stream under it may as well be the next Track's (§3.1.3).
+  Upstreams that share an alias, as subscriptions of one Track may
+  (§3.1), even while it is held for late streams, are not waited for: an
+  Object under the alias "could be for either Subscription" (§3.1.3), and the
+  relay does not re-apply each subscription's filter to tell which, so no
+  Stream Count is one's alone. While an alias is held, a stream of another
+  Track under it that comes before that Track's PUBLISH or SUBSCRIBE_OK
+  reaches the held Track's subscribers. It takes a publisher that reused the
+  alias with a counted stream in flight, which §3.1.3 says it SHOULD NOT, or
+  one reset before its header arrived.
 - **SUBGROUP_DELIVERY_TIMEOUT is not enforced on quic-go / WebTransport (§5.2)**
   — the reset needs to know when the peer has acknowledged the whole stream
   ("all data committed"). quic-go tracks that internally but exposes no API for

@@ -98,6 +98,13 @@ type TrackEntry struct {
 	// [TrackEntry.UpstreamEpoch]. Guarded by mu.
 	upstreamEpoch uint64
 
+	// holds counts the upstreams removed whose late streams the relay is
+	// still forwarding, and toldLater the downstreams to tell the track is
+	// gone once the last of them is (see [TrackRegistry.RemoveUpstreamThen]).
+	// Guarded by mu.
+	holds     int
+	toldLater []upstreamGone
+
 	// Downstream is the set of subscriber subscriptions to fan out to.
 	Downstream []*DownstreamSub
 

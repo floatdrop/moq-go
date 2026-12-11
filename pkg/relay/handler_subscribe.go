@@ -842,6 +842,12 @@ func (h *sessionHandler) subscribeUpstreamOnSession(
 		}
 		return nil, nil, err
 	}
+	// The Subscription releases its alias at the publisher's FIN, which
+	// follows PUBLISH_DONE: the relay holds it for the streams still coming
+	// (§9.9; see [awaitLateStreams]).
+	alias := upstreamStream.OK.TrackAlias
+	bound, _ := sess.LookupInboundTrack(alias)
+	release := sess.HoldInboundTrackAlias(alias)
 	if hook := testHookAfterAliasRegistered.Load(); hook != nil {
 		(*hook)(fullName)
 	}
@@ -849,7 +855,7 @@ func (h *sessionHandler) subscribeUpstreamOnSession(
 	// The Subscription's broker: the publisher may not send REQUEST_UPDATE
 	// (§9.5), and the session releases the alias when it ends (§3.1.3).
 	upstreamSub := registry.NewUpstreamSub(h.allocSubID(), sess, upstreamStream, upstreamStream.Broker(),
-		upstreamStream.OK.TrackAlias, subMsg.RequestID)
+		alias, subMsg.RequestID)
 	upstreamSub.SetFilter(filter)
 	// Match the Forward=0 sent upstream: NewUpstreamSub starts at 1, and a
 	// later §7.2 resume skips upstreams already at 1.
@@ -862,6 +868,7 @@ func (h *sessionHandler) subscribeUpstreamOnSession(
 	// Torn down with its last downstream.
 	upstreamSub.OnDemand = true
 	entry, _ := h.tracks.AddUpstream(fullName, upstreamSub, registry.WithProperties(upstreamStream.OK.TrackProperties))
+	h.tracks.HoldStreams(sess, bound.Binding)
 	// §9.20.17 item 1; unconditional, see [saveLargestLocation].
 	saveLargestLocation(entry, upstreamStream.OK.Parameters)
 
@@ -869,7 +876,12 @@ func (h *sessionHandler) subscribeUpstreamOnSession(
 	// subscribers share it (§7.4), so it outlives this handler.
 	h.relayGo(func() {
 		h.serveUpstreamStream(upstreamStream.Context(), upstreamSub)
-		h.tracks.RemoveUpstream(fullName, upstreamSub.ID)
+		toldLate := h.tracks.RemoveUpstreamThen(fullName, upstreamSub.ID, func() {
+			awaitLateStreams(h.tracks, upstreamSub, bound.Binding)
+		})
+		release()
+		h.tracks.ForgetStreams(sess, bound.Binding)
+		h.reofferTrack(entry, toldLate)
 	})
 
 	return entry, upstreamSub, nil

@@ -93,6 +93,12 @@ type TrackRegistry struct {
 	// best-effort.
 	log *slog.Logger
 
+	// streams are the tallies of the data streams each session delivers
+	// under a binding of a Track Alias (see [TrackRegistry.Streams]).
+	// Guarded by smu.
+	smu     sync.Mutex
+	streams map[streamsKey]*StreamTally
+
 	// claims holds the upstream SUBSCRIBEs in flight, one per (session,
 	// track); see [TrackRegistry.ClaimUpstream]. Guarded by mu.
 	claims map[upstreamClaim]struct{}
@@ -589,12 +595,59 @@ func (r *TrackRegistry) RemoveUpstream(
 	fullName track.FullTrackName,
 	subID uint64,
 ) (removed, upstreamEmpty, entryDeleted bool) {
+	removed, upstreamEmpty, entryDeleted, _ = r.removeUpstream(fullName, subID, nil)
+	return removed, upstreamEmpty, entryDeleted
+}
+
+// upstreamGone is the downstreams to tell that a track's last upstream went:
+// gone, or a session, nil.
+type upstreamGone struct {
+	downstreams []*DownstreamSub
+	gone        *UpstreamSub
+	reason      string
+}
+
+// tell terminates the downstreams. §12.4: carry the last upstream's reason;
+// see DownstreamDoneCode.
+func (g upstreamGone) tell() {
+	var done *message.PublishDone
+	if g.gone != nil {
+		done = g.gone.PublishDone()
+	}
+	for _, sub := range g.downstreams {
+		sub.TerminateWithPublishDone(DownstreamDoneCode(done), g.reason)
+	}
+}
+
+// RemoveUpstreamThen is [TrackRegistry.RemoveUpstream], calling late, when the
+// entry still has downstream subscriptions, once the upstream is removed: the
+// relay forwards the streams the upstream's PUBLISH_DONE counts meanwhile
+// (§9.9). If it was the last upstream, its downstreams are told the track is
+// gone once no late call runs for the entry, whatever came meanwhile. With
+// no downstream there is no wait: §9.9's subscriber "MAY dispense with a
+// timer if it unsubscribed or is otherwise no longer interested in objects
+// from the track". It returns the downstreams it told once the last late
+// call for the entry ended.
+func (r *TrackRegistry) RemoveUpstreamThen(
+	fullName track.FullTrackName,
+	subID uint64,
+	late func(),
+) (toldLate []*DownstreamSub) {
+	_, _, _, toldLate = r.removeUpstream(fullName, subID, late)
+	return toldLate
+}
+
+func (r *TrackRegistry) removeUpstream(
+	fullName track.FullTrackName,
+	subID uint64,
+	late func(),
+) (removed, upstreamEmpty, entryDeleted bool, toldLate []*DownstreamSub) {
 	key := fullName.Key()
 	r.mu.Lock()
 	entry, ok := r.tracks[key]
 	if !ok {
 		r.mu.Unlock()
-		return false, false, false
+		return false, false, false, nil
 	}
 
 	entry.mu.Lock()
@@ -612,14 +665,23 @@ func (r *TrackRegistry) RemoveUpstream(
 	if !removed {
 		entry.mu.Unlock()
 		r.mu.Unlock()
-		return false, upstreamEmpty, false
+		return false, upstreamEmpty, false, nil
 	}
 	// Snapshot the downstream subs while we still hold the entry lock,
 	// so we can notify them outside the registry locks: termination takes
 	// each subscription's own locks, which must not nest inside r.mu.
-	var notifyDownstreams []*DownstreamSub
+	var tell []upstreamGone
+	hold := late != nil && len(entry.Downstream) > 0
+	if hold {
+		entry.holds++
+	}
 	if upstreamEmpty && len(entry.Downstream) > 0 {
-		notifyDownstreams = append([]*DownstreamSub(nil), entry.Downstream...)
+		g := upstreamGone{slices.Clone(entry.Downstream), gone, "relay: upstream gone"}
+		if entry.holds > 0 {
+			entry.toldLater = append(entry.toldLater, g)
+		} else {
+			tell = append(tell, g)
+		}
 	}
 	allEmpty := upstreamEmpty && len(entry.Downstream) == 0
 	entry.mu.Unlock()
@@ -635,14 +697,21 @@ func (r *TrackRegistry) RemoveUpstream(
 	}
 	r.mu.Unlock()
 
-	if upstreamEmpty {
-		// §12.4: carry the last upstream's reason; see DownstreamDoneCode.
-		code := DownstreamDoneCode(gone.publishDone())
-		for _, sub := range notifyDownstreams {
-			sub.TerminateWithPublishDone(code, "relay: upstream gone")
+	if hold {
+		late()
+		entry.mu.Lock()
+		if entry.holds--; entry.holds == 0 {
+			for _, g := range entry.toldLater {
+				toldLate = append(toldLate, g.downstreams...)
+			}
+			tell, entry.toldLater = append(tell, entry.toldLater...), nil
 		}
+		entry.mu.Unlock()
 	}
-	return true, upstreamEmpty, entryDeleted
+	for _, g := range tell {
+		g.tell()
+	}
+	return true, upstreamEmpty, entryDeleted, toldLate
 }
 
 // RemoveDownstream removes the downstream subscription with the given ID
@@ -740,6 +809,7 @@ func stripOnDemandLocked(entry *TrackEntry) (stranded []*UpstreamSub) {
 // deleted from the registry in the same critical section as the slice
 // edits.
 func (r *TrackRegistry) RemoveSession(sess *session.Session) (upstreamRemoved, downstreamRemoved int) {
+	r.forgetSessionStreams(sess)
 	r.mu.Lock()
 
 	// Collect entries whose upstream slice transitions to empty so we
@@ -776,6 +846,11 @@ func (r *TrackRegistry) RemoveSession(sess *session.Session) (upstreamRemoved, d
 				if d.Session != sess {
 					notify = append(notify, d)
 				}
+			}
+			if entry.holds > 0 {
+				// The last hold to end tells them.
+				entry.toldLater = append(entry.toldLater, upstreamGone{notify, nil, "relay: publisher session gone"})
+				notify = nil
 			}
 			orphans = append(orphans, orphaned{entry: entry, downstreams: notify})
 		}

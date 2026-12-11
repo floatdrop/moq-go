@@ -290,6 +290,87 @@ func TestRegisterInboundTrackAlias(t *testing.T) {
 	requireClosedCode(t, cli, moqt.SessionDuplicateTrackAlias)
 }
 
+// TestHoldInboundTrackAlias: a held alias stays bound to its track past its
+// last registration's release, until the hold ends or a registration binds
+// it again, for its track or another, without closing the session: only an
+// Established subscription's alias is DUPLICATE_TRACK_ALIAS (§3.1.3). Each
+// binding is numbered: one shared by registrations of a track, held or not,
+// since an Object under the alias "could be for either Subscription"
+// (§3.1.3); a new one for a registration after the alias was released, or of
+// another track while it was only held.
+func TestHoldInboundTrackAlias(t *testing.T) {
+	cli, _ := openPair(t)
+	keyA := track.NewKey(wire.TrackNamespace{[]byte("ns")}, []byte("trackA"))
+	keyB := track.NewKey(wire.TrackNamespace{[]byte("ns")}, []byte("trackB"))
+	bound := func(alias uint64) (session.InboundTrack, bool) {
+		t.Helper()
+		return cli.LookupInboundTrack(alias)
+	}
+	register := func(alias uint64, key track.Key) session.InboundTrack {
+		t.Helper()
+		if err := cli.RegisterInboundTrackAlias(alias, key); err != nil {
+			t.Fatalf("register %d: %v", alias, err)
+		}
+		in, _ := bound(alias)
+		return in
+	}
+
+	nothing := cli.HoldInboundTrackAlias(1)
+	if _, ok := bound(1); ok {
+		t.Fatal("holding an alias not registered bound it")
+	}
+	nothing()
+
+	first := register(1, keyA)
+	if again := register(1, keyA); again.Binding != first.Binding {
+		t.Errorf("a second registration of the track bound alias 1 anew: %d, want %d", again.Binding, first.Binding)
+	}
+	release := cli.HoldInboundTrackAlias(1)
+	cli.UnregisterInboundTrackAlias(1)
+	cli.UnregisterInboundTrackAlias(1)
+	if in, ok := bound(1); !ok || in.Binding != first.Binding {
+		t.Fatalf("a held alias, released: Lookup = (%+v, %v), want binding %d", in, ok, first.Binding)
+	}
+	release()
+	if _, ok := bound(1); ok {
+		t.Fatal("alias 1 still bound once its hold ended")
+	}
+
+	for _, key := range []track.Key{keyA, keyB} {
+		old := register(2, keyA)
+		release := cli.HoldInboundTrackAlias(2)
+		cli.UnregisterInboundTrackAlias(2)
+		renewed := register(2, key)
+		if same := key == keyA; (renewed.Binding == old.Binding) != same || renewed.Key != key {
+			t.Errorf("a held alias of %v registered for %v: %+v, old binding %d", keyA, key, renewed, old.Binding)
+		}
+		renewedHeld := cli.HoldInboundTrackAlias(2)
+		cli.UnregisterInboundTrackAlias(2)
+		release()
+		if in, ok := bound(2); !ok || in.Binding != renewed.Binding {
+			t.Errorf("the old hold's end unbound the new binding, held: (%+v, %v)", in, ok)
+		}
+		renewedHeld()
+		if _, ok := bound(2); ok {
+			t.Error("alias 2 still bound once the new binding's hold ended")
+		}
+	}
+	select {
+	case <-cli.Done():
+		t.Fatal("binding a held alias anew closed the session")
+	default:
+	}
+
+	// A held alias still registered is still an Established subscription's.
+	register(3, keyA)
+	defer cli.HoldInboundTrackAlias(3)()
+	err := cli.RegisterInboundTrackAlias(3, keyB)
+	if _, ok := errors.AsType[*session.ErrDuplicateTrackAlias](err); !ok {
+		t.Fatal("a registered alias, held too, was bound to another track")
+	}
+	requireClosedCode(t, cli, moqt.SessionDuplicateTrackAlias)
+}
+
 // TestDuplicateTrackAliasCloses: a SUBSCRIBE_OK or PUBLISH that reuses the
 // Track Alias of a different Track with an Established subscription closes the
 // session with DUPLICATE_TRACK_ALIAS (§3.1.3), whichever message bound it
