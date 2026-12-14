@@ -5,12 +5,12 @@ go 1.27
 toolchain go1.27.5
 
 require (
-	github.com/Eyevinn/mp4ff v0.62.0
+	github.com/Eyevinn/mp4ff v0.65.0
 	github.com/lmittmann/tint v1.2.1
 	github.com/quic-go/quic-go v0.66.0
 	github.com/quic-go/webtransport-go v0.14.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
