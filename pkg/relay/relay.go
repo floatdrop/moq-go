@@ -509,7 +509,8 @@ func New(listener Listener, cfg Config) *Relay {
 // The pool resolves upstreams from a session handler, itself on r.handlers,
 // so this Add never starts from zero and cannot race Stop's handlers.Wait.
 // Called only by the upstream pool.
-func (r *Relay) serveUpstreamSession(sess *session.Session, onClose func()) {
+func (r *Relay) serveUpstreamSession(sess *session.Session, addr string, onClose func()) {
+	r.tracks.MarkRelay(sess, addr)
 	r.handlers.Go(func() {
 		defer onClose()
 		r.serveSession(r.upstreams.baseCtx, sess, LegUpstream, r.cfg.Authorizer)
@@ -792,6 +793,9 @@ func (r *Relay) serveSession(ctx context.Context, sess *session.Session, leg Leg
 		r.pauser,
 	)
 	handler.peerRelay = leg == LegUpstream || leg == LegLocal && r.cfg.PeerRelay != nil && r.cfg.PeerRelay(sess)
+	if leg == LegLocal && handler.peerRelay {
+		r.tracks.MarkRelay(sess, "")
+	}
 	if err := handler.run(ctx); err != nil {
 		r.log.LogAttrs(ctx, slog.LevelDebug, "relay session handler returned",
 			slog.String("err", err.Error()))

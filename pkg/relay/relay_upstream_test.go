@@ -142,7 +142,7 @@ func TestResolveUpstreamsSkipsGoingAwayRelay(t *testing.T) {
 	}
 	p := newUpstreamPool(upstreamPoolConfig{
 		dialer: dialer, discovery: store, relayAddr: "relay-A", log: slog.Default(), fanIn: 1,
-		serveSession: func(*session.Session, func()) {},
+		serveSession: func(*session.Session, string, func()) {},
 	})
 	defer p.close()
 

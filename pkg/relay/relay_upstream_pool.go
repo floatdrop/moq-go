@@ -43,7 +43,7 @@ type upstreamPool struct {
 	metrics      Metrics
 	baseCtx      context.Context
 	cancelBase   context.CancelFunc
-	serveSession func(sess *session.Session, onClose func())
+	serveSession func(sess *session.Session, addr string, onClose func())
 
 	// fanIn optionally caps how many rendezvous-ranked upstreams
 	// resolveUpstreams subscribes to per namespace (Config.UpstreamFanIn).
@@ -76,7 +76,7 @@ type upstreamPoolConfig struct {
 	upstreamOpts func(relayAddr string) []session.Option
 	log          *slog.Logger
 	metrics      Metrics
-	serveSession func(sess *session.Session, onClose func())
+	serveSession func(sess *session.Session, addr string, onClose func())
 	// fanIn is Config.UpstreamFanIn verbatim; zero (the default) means
 	// unbounded fan-in.
 	fanIn int
@@ -278,8 +278,8 @@ func (p *upstreamPool) get(relayAddr string) (*session.Session, error) {
 
 	sess, err := p.dial(relayAddr)
 	e.sess, e.err = sess, err
-	close(e.ready)
 	if err != nil {
+		close(e.ready)
 		// Failed dial: drop the entry so a later resolve retries.
 		p.mu.Lock()
 		if p.entries[relayAddr] == e {
@@ -291,13 +291,15 @@ func (p *upstreamPool) get(relayAddr string) (*session.Session, error) {
 
 	// Run the relay's per-session loops on the dialled session and evict the
 	// entry when that handler returns (session ended).
-	p.serveSession(sess, func() {
+	p.serveSession(sess, relayAddr, func() {
 		p.mu.Lock()
 		if p.entries[relayAddr] == e {
 			delete(p.entries, relayAddr)
 		}
 		p.mu.Unlock()
 	})
+	// Publish only after the registry knows this session's relay address.
+	close(e.ready)
 	return sess, nil
 }
 

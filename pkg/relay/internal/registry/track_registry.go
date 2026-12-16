@@ -65,6 +65,7 @@ type CacheTTLPolicy func(name track.FullTrackName) time.Duration
 type TrackRegistry struct {
 	mu     sync.RWMutex
 	tracks map[track.Key]*TrackEntry
+	peers  map[*session.Session]string // peer relays; only a dialled session has an address
 
 	// cacheMaxSize / cacheMaxDuration are the per-track Object Cache
 	// bounds applied to every entry created by this registry.
@@ -172,6 +173,7 @@ func WithTrackRegistryLogger(l *slog.Logger) TrackRegistryOption {
 func NewTrackRegistry(opts ...TrackRegistryOption) *TrackRegistry {
 	r := &TrackRegistry{
 		tracks:           make(map[track.Key]*TrackEntry),
+		peers:            make(map[*session.Session]string),
 		cacheMaxSize:     DefaultCacheMaxSize,
 		cacheMaxDuration: DefaultCacheMaxDuration,
 		log:              slog.Default(),
@@ -180,6 +182,45 @@ func NewTrackRegistry(opts ...TrackRegistryOption) *TrackRegistry {
 		opt(r)
 	}
 	return r
+}
+
+// MarkRelay records the session's role until RemoveSession. addr is the
+// Discovery address we dialled, empty for an incoming peer.
+func (r *TrackRegistry) MarkRelay(sess *session.Session, addr string) {
+	r.mu.Lock()
+	r.peers[sess] = addr
+	r.mu.Unlock()
+}
+
+// Registration pairs a subscription with the role of its session.
+type Registration struct {
+	Sub       *Subscription
+	RelayAddr string
+	PeerRelay bool
+}
+
+// Sample fills up and down in registration order and returns both full counts.
+// Read ForwardState afterwards: subscription locks must not nest inside r.mu.
+func (r *TrackRegistry) Sample(key track.Key, up, down []Registration) (upstream, downstream int) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e := r.tracks[key]
+	if e == nil {
+		return 0, 0
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	registration := func(s *Subscription) Registration {
+		addr, peer := r.peers[s.Session]
+		return Registration{Sub: s, RelayAddr: addr, PeerRelay: peer}
+	}
+	for i := range min(len(e.Upstream), len(up)) {
+		up[i] = registration(&e.Upstream[i].Subscription)
+	}
+	for i := range min(len(e.Downstream), len(down)) {
+		down[i] = registration(&e.Downstream[i].Subscription)
+	}
+	return len(e.Upstream), len(e.Downstream)
 }
 
 // Get returns the entry for key, or (nil, false) if no such track is known.
@@ -811,6 +852,7 @@ func stripOnDemandLocked(entry *TrackEntry) (stranded []*UpstreamSub) {
 func (r *TrackRegistry) RemoveSession(sess *session.Session) (upstreamRemoved, downstreamRemoved int) {
 	r.forgetSessionStreams(sess)
 	r.mu.Lock()
+	delete(r.peers, sess)
 
 	// Collect entries whose upstream slice transitions to empty so we
 	// can notify their dependent downstream subscribers after releasing

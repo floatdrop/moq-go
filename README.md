@@ -156,6 +156,13 @@ _ = own.SendDatagram(&message.ObjectDatagram{
 
 ### Observing media at the relay
 
+For the registrations on one track, call `r.TrackFlow(track.NewKey(ns, name))`.
+Each direction has a total and at most eight legs, with relay-local subscription
+IDs and the Forward flag. A peer relay the relay dialled has its Discovery
+address; an accepted peer identified by `Config.PeerRelay` has no such address.
+This reads only this relay's registry. A registration doesn't prove delivery,
+and a track advertised elsewhere can have no registrations here.
+
 `relay.Metrics.ObjectReceived` sees every complete object the relay accepts, from
 subgroup streams and datagrams, after deduplication and whether or not anyone is
 subscribed. `relay.ReceivedObject` carries the full track name, absolute location,
