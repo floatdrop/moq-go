@@ -39,14 +39,16 @@ type FlowSide struct {
 
 // FlowLeg describes one registered subscription, not proof of object delivery.
 type FlowLeg struct {
-	Objects      uint64 // accepted upstream, queued downstream
-	Shared       bool   // shared upstream alias; Objects is not attributable and omitted
-	Dropped      uint64 // downstream only
-	StreamResets uint64 // downstream only
-	ID           uint64 // process-local subscription ID, not a wire request ID
-	Forward      bool   // current Forward flag
-	PeerRelay    bool   // dialled by this relay or marked by Config.PeerRelay
-	RelayAddr    string // Discovery address for a dialled session only
+	SessionID     uint64 // relay-local connection ID for GetSession
+	Objects       uint64 // accepted upstream, queued downstream
+	Shared        bool   // shared upstream alias; Objects is not attributable and omitted
+	Dropped       uint64 // downstream only
+	StreamResets  uint64 // downstream only
+	ID            uint64 // process-local subscription ID, not a wire request ID
+	Forward       bool   // current Forward flag
+	PeerRelay     bool   // dialled by this relay or marked by Config.PeerRelay
+	RelayAddr     string // Discovery address for a dialled session only
+	ReportedRelay string // unverified name for an accepted peer only
 }
 
 // TrackFlow reads the local registry without consulting Discovery or sending
@@ -79,19 +81,23 @@ func (r *Relay) TrackFlow(key track.Key) TrackFlow {
 func flowSide(total int, sample []registry.Registration) FlowSide {
 	side := FlowSide{Total: total, Legs: make([]FlowLeg, min(total, len(sample)))}
 	for i := range side.Legs {
-		reg := sample[i]
-		side.Legs[i] = FlowLeg{
-			ID: reg.Sub.ID, Forward: reg.Sub.ForwardState() == 1, PeerRelay: reg.PeerRelay, RelayAddr: reg.RelayAddr,
-		}
-		leg := &side.Legs[i]
-		if reg.Input != nil {
-			leg.Objects, leg.Shared = reg.Input.ObjectCount()
-		}
-		if reg.Output != nil {
-			leg.Objects = reg.Output.Queued.Load()
-			leg.Dropped = reg.Output.Dropped.Load()
-			leg.StreamResets = reg.Output.StreamResets.Load()
-		}
+		side.Legs[i] = flowLeg(sample[i])
 	}
 	return side
+}
+
+func flowLeg(reg registry.Registration) FlowLeg {
+	leg := FlowLeg{
+		SessionID: reg.SessionID, ID: reg.Sub.ID, Forward: reg.Sub.ForwardState() == 1,
+		PeerRelay: reg.PeerRelay, RelayAddr: reg.RelayAddr, ReportedRelay: reg.ReportedRelay,
+	}
+	if reg.Input != nil {
+		leg.Objects, leg.Shared = reg.Input.ObjectCount()
+	}
+	if reg.Output != nil {
+		leg.Objects = reg.Output.Queued.Load()
+		leg.Dropped = reg.Output.Dropped.Load()
+		leg.StreamResets = reg.Output.StreamResets.Load()
+	}
+	return leg
 }

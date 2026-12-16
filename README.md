@@ -159,7 +159,10 @@ _ = own.SendDatagram(&message.ObjectDatagram{
 For the registrations on one track, call `r.TrackFlow(track.NewKey(ns, name))`.
 Each direction has a total and at most eight legs, with relay-local subscription
 IDs and the Forward flag. A peer relay the relay dialled has its Discovery
-address; an accepted peer identified by `Config.PeerRelay` has no such address.
+address. For accepted peers classified by `Config.PeerRelay`, the optional
+`Config.ReportedRelay` callback can supply a display name. Track and session
+snapshots keep it separate from the dialled address. This name isn't
+authenticated and is never used for routing.
 This reads only this relay's registry. A registration doesn't prove delivery,
 and a track advertised elsewhere can have no registrations here.
 
@@ -173,6 +176,15 @@ track and `Epoch`. Track totals include legs that left or aren't shown. On
 a leg, compare the same subscription ID: `Objects` counts receipts under
 a registered upstream alias or downstream enqueues. A shared alias has
 `Shared` set and no individual count.
+
+Call `r.ListSessions(0)` for the first 16 open connections, including idle ones.
+Use the last session ID as the next cursor while `More` is true. Each
+`FlowLeg.SessionID` identifies such a connection on this relay.
+`r.GetSession(id, 0)` returns its current track registrations, or false if
+it has gone. Page those by the last registration's `Leg.ID`. The counters
+belong to the active registrations, not the lifetime of the connection.
+The IDs are local to this relay instance, not transport or user identities.
+Each call scans current registrations once; neither opens a subscription.
 
 `relay.Metrics.ObjectReceived` sees every complete object the relay accepts, from
 subgroup streams and datagrams, after deduplication and whether or not anyone is

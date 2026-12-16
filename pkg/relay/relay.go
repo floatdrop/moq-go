@@ -103,6 +103,11 @@ type Config struct {
 	// accepted session for a relay's.
 	PeerRelay func(sess *session.Session) bool
 
+	// ReportedRelay optionally supplies a display name for snapshots. Called
+	// once, only for accepted sessions classified by PeerRelay. Return "" for
+	// unknown. This is not a discovery address or proof of identity.
+	ReportedRelay func(sess *session.Session) string
+
 	// KnownMandatoryTrackProperties lists the Mandatory Track Property types
 	// (0x4000–0x7FFF) the relay may forward; a track carrying any other is
 	// refused with UNSUPPORTED_EXTENSION (§3.7). Empty (the default)
@@ -510,7 +515,7 @@ func New(listener Listener, cfg Config) *Relay {
 // so this Add never starts from zero and cannot race Stop's handlers.Wait.
 // Called only by the upstream pool.
 func (r *Relay) serveUpstreamSession(sess *session.Session, addr string, onClose func()) {
-	r.tracks.MarkRelay(sess, addr)
+	r.tracks.OpenSession(sess, registry.SessionRole{PeerRelay: true, RelayAddr: addr})
 	r.handlers.Go(func() {
 		defer onClose()
 		r.serveSession(r.upstreams.baseCtx, sess, LegUpstream, r.cfg.Authorizer)
@@ -793,8 +798,12 @@ func (r *Relay) serveSession(ctx context.Context, sess *session.Session, leg Leg
 		r.pauser,
 	)
 	handler.peerRelay = leg == LegUpstream || leg == LegLocal && r.cfg.PeerRelay != nil && r.cfg.PeerRelay(sess)
-	if leg == LegLocal && handler.peerRelay {
-		r.tracks.MarkRelay(sess, "")
+	if leg != LegUpstream {
+		role := registry.SessionRole{InProcess: leg == LegInProcess, PeerRelay: handler.peerRelay}
+		if role.PeerRelay && r.cfg.ReportedRelay != nil {
+			role.ReportedRelay = r.cfg.ReportedRelay(sess)
+		}
+		r.tracks.OpenSession(sess, role)
 	}
 	if err := handler.run(ctx); err != nil {
 		r.log.LogAttrs(ctx, slog.LevelDebug, "relay session handler returned",

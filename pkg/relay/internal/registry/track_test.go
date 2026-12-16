@@ -341,12 +341,30 @@ func TestTrackRegistry_RemoveSession_EvictsAllEntriesForSession(t *testing.T) {
 	}
 }
 
+func TestSessionInspectionOrder(t *testing.T) {
+	t.Parallel()
+	r := registry.NewTrackRegistry()
+	sess := &session.Session{}
+	r.OpenSession(sess, registry.SessionRole{})
+	name := newTestTrackName("video")
+	for _, id := range []uint64{3, 5, 2} {
+		r.AddDownstream(name, registry.NewDownstreamSub(id, sess, nil, 0))
+	}
+	sessions, _, _ := r.Sessions(0, 1)
+	for _, id := range []uint64{2, 3, 5} {
+		s, page, more := r.Session(sessions[0].ID, id-1, 1)
+		if s.Downstream != 3 || len(page) != 1 || page[0].Sub.ID != id || more != (id != 5) {
+			t.Fatalf("want first ID %d: %+v, more %v", id, page, more)
+		}
+	}
+}
+
 func TestTrackRegistry_RemoveSessionForgetsRelay(t *testing.T) {
 	t.Parallel()
 	r := registry.NewTrackRegistry()
 	sess := &session.Session{}
 	name := newTestTrackName("video")
-	r.MarkRelay(sess, "edge")
+	r.OpenSession(sess, registry.SessionRole{PeerRelay: true, RelayAddr: "edge"})
 	r.AddDownstream(name, registry.NewDownstreamSub(1, sess, nil, 0))
 
 	var down [1]registry.Registration
@@ -358,7 +376,7 @@ func TestTrackRegistry_RemoveSessionForgetsRelay(t *testing.T) {
 	// Reuse the pointer to detect a retained role even after the last track went away.
 	r.AddDownstream(name, registry.NewDownstreamSub(2, sess, nil, 0))
 	_, n, _ = r.Sample(name.Key(), nil, down[:])
-	if n != 1 || down[0].Sub.ID != 2 || down[0].PeerRelay || down[0].RelayAddr != "" {
+	if n != 1 || down[0].Sub.ID != 2 || down[0].SessionID != 0 || down[0].PeerRelay || down[0].RelayAddr != "" {
 		t.Fatalf("retained relay: %+v", down)
 	}
 }

@@ -63,10 +63,11 @@ type CacheTTLPolicy func(name track.FullTrackName) time.Duration
 // acquire in the appropriate mode. This keeps the registry-level critical
 // sections O(1) and lets per-track work proceed in parallel.
 type TrackRegistry struct {
-	nextEpoch uint64
-	mu        sync.RWMutex
-	tracks    map[track.Key]*TrackEntry
-	peers     map[*session.Session]string // peer relays; only a dialled session has an address
+	nextEpoch   uint64
+	mu          sync.RWMutex
+	tracks      map[track.Key]*TrackEntry
+	nextSession uint64
+	sessions    map[*session.Session]SessionSnapshot
 
 	// cacheMaxSize / cacheMaxDuration are the per-track Object Cache
 	// bounds applied to every entry created by this registry.
@@ -174,7 +175,7 @@ func WithTrackRegistryLogger(l *slog.Logger) TrackRegistryOption {
 func NewTrackRegistry(opts ...TrackRegistryOption) *TrackRegistry {
 	r := &TrackRegistry{
 		tracks:           make(map[track.Key]*TrackEntry),
-		peers:            make(map[*session.Session]string),
+		sessions:         make(map[*session.Session]SessionSnapshot),
 		cacheMaxSize:     DefaultCacheMaxSize,
 		cacheMaxDuration: DefaultCacheMaxDuration,
 		log:              slog.Default(),
@@ -185,21 +186,14 @@ func NewTrackRegistry(opts ...TrackRegistryOption) *TrackRegistry {
 	return r
 }
 
-// MarkRelay records the session's role until RemoveSession. addr is the
-// Discovery address we dialled, empty for an incoming peer.
-func (r *TrackRegistry) MarkRelay(sess *session.Session, addr string) {
-	r.mu.Lock()
-	r.peers[sess] = addr
-	r.mu.Unlock()
-}
-
 // Registration pairs a subscription with the role of its session.
 type Registration struct {
+	SessionRole
+
 	Sub       *Subscription
 	Input     *StreamTally
 	Output    *Output
-	RelayAddr string
-	PeerRelay bool
+	SessionID uint64
 }
 
 // Sample fills up and down in registration order and returns both full counts.
@@ -214,8 +208,8 @@ func (r *TrackRegistry) Sample(key track.Key, up, down []Registration) (upstream
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	registration := func(s *Subscription) Registration {
-		addr, peer := r.peers[s.Session]
-		return Registration{Sub: s, RelayAddr: addr, PeerRelay: peer}
+		owner := r.sessions[s.Session]
+		return Registration{Sub: s, SessionID: owner.ID, SessionRole: owner.SessionRole}
 	}
 	for i := range min(len(e.Upstream), len(up)) {
 		up[i] = registration(&e.Upstream[i].Subscription)
@@ -863,7 +857,7 @@ func stripOnDemandLocked(entry *TrackEntry) (stranded []*UpstreamSub) {
 func (r *TrackRegistry) RemoveSession(sess *session.Session) (upstreamRemoved, downstreamRemoved int) {
 	r.forgetSessionStreams(sess)
 	r.mu.Lock()
-	delete(r.peers, sess)
+	delete(r.sessions, sess)
 
 	// Collect entries whose upstream slice transitions to empty so we
 	// can notify their dependent downstream subscribers after releasing
