@@ -63,9 +63,10 @@ type CacheTTLPolicy func(name track.FullTrackName) time.Duration
 // acquire in the appropriate mode. This keeps the registry-level critical
 // sections O(1) and lets per-track work proceed in parallel.
 type TrackRegistry struct {
-	mu     sync.RWMutex
-	tracks map[track.Key]*TrackEntry
-	peers  map[*session.Session]string // peer relays; only a dialled session has an address
+	nextEpoch uint64
+	mu        sync.RWMutex
+	tracks    map[track.Key]*TrackEntry
+	peers     map[*session.Session]string // peer relays; only a dialled session has an address
 
 	// cacheMaxSize / cacheMaxDuration are the per-track Object Cache
 	// bounds applied to every entry created by this registry.
@@ -195,18 +196,20 @@ func (r *TrackRegistry) MarkRelay(sess *session.Session, addr string) {
 // Registration pairs a subscription with the role of its session.
 type Registration struct {
 	Sub       *Subscription
+	Input     *StreamTally
+	Output    *Output
 	RelayAddr string
 	PeerRelay bool
 }
 
 // Sample fills up and down in registration order and returns both full counts.
 // Read ForwardState afterwards: subscription locks must not nest inside r.mu.
-func (r *TrackRegistry) Sample(key track.Key, up, down []Registration) (upstream, downstream int) {
+func (r *TrackRegistry) Sample(key track.Key, up, down []Registration) (upstream, downstream int, traffic *Traffic) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	e := r.tracks[key]
 	if e == nil {
-		return 0, 0
+		return 0, 0, nil
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -216,11 +219,13 @@ func (r *TrackRegistry) Sample(key track.Key, up, down []Registration) (upstream
 	}
 	for i := range min(len(e.Upstream), len(up)) {
 		up[i] = registration(&e.Upstream[i].Subscription)
+		up[i].Input = e.Upstream[i].Input
 	}
 	for i := range min(len(e.Downstream), len(down)) {
 		down[i] = registration(&e.Downstream[i].Subscription)
+		down[i].Output = &e.Downstream[i].Output
 	}
-	return len(e.Upstream), len(e.Downstream)
+	return len(e.Upstream), len(e.Downstream), e.Traffic
 }
 
 // Get returns the entry for key, or (nil, false) if no such track is known.
@@ -425,7 +430,9 @@ func (r *TrackRegistry) getOrCreateLocked(fullName track.FullTrackName) *TrackEn
 	if e, ok := r.tracks[key]; ok {
 		return e
 	}
+	r.nextEpoch++
 	e := &TrackEntry{
+		Traffic:  &Traffic{Epoch: r.nextEpoch, Start: time.Now()},
 		Key:      key,
 		FullName: fullName,
 		Cache:    cache.NewObjectCache(r.cacheMaxSize, r.resolveCacheTTL(fullName)),
@@ -556,9 +563,14 @@ func (r *TrackRegistry) AddDownstream(fullName track.FullTrackName, sub *Downstr
 	entry := r.getOrCreateLocked(fullName)
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	entry.addDownstreamLocked(sub)
+	return entry
+}
+
+func (entry *TrackEntry) addDownstreamLocked(sub *DownstreamSub) {
+	sub.Output.track = entry.Traffic
 	entry.Downstream = append(entry.Downstream, sub)
 	entry.downstreamGen++
-	return entry
 }
 
 // AddDownstreamSnapshotLargest atomically appends sub to the entry's
@@ -607,8 +619,7 @@ func (r *TrackRegistry) AddDownstreamSnapshotLargest(
 	if len(entry.Upstream) == 0 {
 		return nil, message.Location{}, false, false
 	}
-	entry.Downstream = append(entry.Downstream, sub)
-	entry.downstreamGen++
+	entry.addDownstreamLocked(sub)
 	return entry, entry.LargestObject, entry.HasLargestObject, true
 }
 

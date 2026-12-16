@@ -190,6 +190,8 @@ func (s *Subscription) ForwardState() int {
 type UpstreamSub struct {
 	Subscription
 
+	Input *StreamTally
+
 	// Filter is the §3.3.1 filter the relay used in its upstream
 	// SUBSCRIBE. nil means "filter unset" (i.e. the subscription has not
 	// been sent yet); once set, the value is owned by the subscription
@@ -373,6 +375,8 @@ func (u *UpstreamSub) GetFilter() *message.LocationFilter {
 // (§7.2).
 type DownstreamSub struct {
 	Subscription
+
+	Output Output
 
 	// EnqueueDatagram hands an immutable Object to the connection's bounded
 	// writer without transport I/O. The relay installs it before registration;

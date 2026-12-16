@@ -163,6 +163,17 @@ address; an accepted peer identified by `Config.PeerRelay` has no such address.
 This reads only this relay's registry. A registration doesn't prove delivery,
 and a track advertised elsewhere can have no registrations here.
 
+`Traffic` is nil without a local track entry. Otherwise it counts live objects
+accepted after deduplication, their payload bytes, per-subscriber enqueues,
+drops, subgroup resets and slow-reader resets (the corresponding `Metrics`
+events, not distinct clients). An enqueued datagram can still be dropped.
+`LastObjectAgo` is measured on the relay when `Received` is nonzero. For rates,
+divide counter changes by the change in `Elapsed`, only for the same relay,
+track and `Epoch`. Track totals include legs that left or aren't shown. On
+a leg, compare the same subscription ID: `Objects` counts receipts under
+a registered upstream alias or downstream enqueues. A shared alias has
+`Shared` set and no individual count.
+
 `relay.Metrics.ObjectReceived` sees every complete object the relay accepts, from
 subgroup streams and datagrams, after deduplication and whether or not anyone is
 subscribed. `relay.ReceivedObject` carries the full track name, absolute location,

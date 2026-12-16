@@ -17,7 +17,7 @@ func TestTrackFlowAcrossRelays(t *testing.T) {
 	t.Cleanup(func() { store.Close() })
 	relays, logs := startPeerRelays(t, store, "origin", "edge")
 	origin, edge := relays[0], relays[1]
-	pub, _ := publishOnRelay(t, origin, "cam1", 7)
+	pub, p := publishOnRelay(t, origin, "cam1", 7)
 	defer pub.Close(moqt.SessionNoError, "done")
 	key := track.NewKey(ns("video"), []byte("cam1"))
 	if f := edge.r.TrackFlow(key); f.Upstream.Total != 0 || f.Downstream.Total != 0 {
@@ -34,9 +34,17 @@ func TestTrackFlowAcrossRelays(t *testing.T) {
 		}
 		return side.Legs[0]
 	}
+	reads := readNextSubgroup(t, sess)
+	publishSubgroupWith(t, p, 0, 1, nil)
+	if r := awaitSubgroupRead(t, reads); len(r.ids) != 1 {
+		t.Fatalf("subscriber got %v, want one object", r.ids)
+	}
 	o, e := origin.r.TrackFlow(key), edge.r.TrackFlow(key)
 	publisher, incoming := only(o.Upstream), only(o.Downstream)
 	dialed, subscriber := only(e.Upstream), only(e.Downstream)
+	if publisher.Objects != 1 || incoming.Objects != 1 || dialed.Objects != 1 || subscriber.Objects != 1 {
+		t.Fatalf("expected one object on every leg: origin %+v, edge %+v", o, e)
+	}
 	if publisher.PeerRelay || subscriber.PeerRelay || !incoming.PeerRelay || incoming.RelayAddr != "" ||
 		!dialed.PeerRelay || dialed.RelayAddr != "origin" {
 		t.Fatalf("wrong hop: origin %+v, edge %+v", o, e)

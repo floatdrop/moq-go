@@ -95,6 +95,8 @@ func (h *sessionHandler) handleDatagram(ctx context.Context, d *message.ObjectDa
 		return
 	}
 
+	entry.Traffic.Receive(uint64(len(d.ObjectPayload)))
+	h.tracks.CountDatagram(h.sess, in.Binding)
 	h.metrics.ObjectReceived(h.trackRef(entry.FullName), ReceivedObject{
 		Name:       entry.FullName,
 		Group:      d.GroupID,

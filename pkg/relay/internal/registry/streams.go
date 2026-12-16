@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/floatdrop/moq-go/pkg/moqt/session"
 )
@@ -19,6 +20,7 @@ type streamsKey struct {
 // StreamTally counts an upstream's data streams the relay takes for fanout,
 // and those it is still forwarding, for its Stream Count (§9.9).
 type StreamTally struct {
+	Objects     atomic.Uint64 // accepted objects under this binding, including datagrams
 	mu          sync.Mutex
 	taken, open uint64
 	// upstreams counts the upstreams [TrackRegistry.HoldStreams] added; shared
@@ -52,7 +54,7 @@ func (r *TrackRegistry) Streams(sess *session.Session, binding uint64) *StreamTa
 // delivers under binding, until [TrackRegistry.ForgetStreams]. Upstreams that
 // share an alias, as subscriptions of one Track may (§3.1), share its
 // binding.
-func (r *TrackRegistry) HoldStreams(sess *session.Session, binding uint64) {
+func (r *TrackRegistry) HoldStreams(sess *session.Session, binding uint64) *StreamTally {
 	t := r.Streams(sess, binding)
 	t.mu.Lock()
 	if t.upstreams++; t.upstreams > 1 {
@@ -60,6 +62,17 @@ func (r *TrackRegistry) HoldStreams(sess *session.Session, binding uint64) {
 		t.changedLocked()
 	}
 	t.mu.Unlock()
+	return t
+}
+
+// ObjectCount returns no individual count for a binding shared by several upstreams.
+func (t *StreamTally) ObjectCount() (objects uint64, shared bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.shared {
+		return 0, true
+	}
+	return t.Objects.Load(), false
 }
 
 // ForgetStreams removes an upstream [TrackRegistry.HoldStreams] added. The

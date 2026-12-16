@@ -628,6 +628,8 @@ func (h *sessionHandler) runFanout(ctx context.Context, stream *session.Incoming
 		}
 
 		// Counted after the dedup claim, so redundant copies don't count.
+		entry.Traffic.Receive(uint64(len(obj.Payload)))
+		tally.Objects.Add(1)
 		h.metrics.ObjectReceived(
 			ref,
 			ReceivedObject{
@@ -1060,6 +1062,7 @@ func (w *subgroupWriter) publish(fwd fwdObject) {
 	case w.inbox <- fwd:
 		w.fed = true
 		w.dropsMu.Unlock()
+		w.sub.Output.Queue()
 		w.metrics.ObjectForwarded(w.ref, w.hdr.SubgroupID)
 	default:
 		w.lastPos = inboundPos{}
@@ -1068,6 +1071,7 @@ func (w *subgroupWriter) publish(fwd fwdObject) {
 		drops := w.drops
 		capped := w.maxDropsBeforeReset > 0 && w.drops > w.maxDropsBeforeReset
 		w.dropsMu.Unlock()
+		w.sub.Output.Drop()
 		w.metrics.ObjectDropped(w.ref, w.hdr.SubgroupID)
 		w.log.Debug("fanout: dropped object on full inbox", "sub_id", w.sub.ID, "drops", drops)
 		if capped {
@@ -1243,7 +1247,7 @@ func (w *subgroupWriter) run() {
 		}
 
 		if stale {
-			w.metrics.SubgroupStreamReset(w.ref, w.hdr.SubgroupID, cause)
+			w.resetStream(cause)
 			if !reopen(fwd.first) {
 				failWrites()
 				continue
@@ -1274,14 +1278,14 @@ func (w *subgroupWriter) run() {
 				w.log.Debug("fanout: delivery timeout, abandoning subgroup stream",
 					"sub_id", w.sub.ID, "group", w.hdr.GroupID,
 					"subgroup", w.hdr.SubgroupID)
-				w.metrics.SubgroupStreamReset(w.ref, w.hdr.SubgroupID, ResetCauseDeliveryTimeout)
+				w.resetStream(ResetCauseDeliveryTimeout)
 				w.dropOut()
 				failWrites()
 				continue
 			}
 			w.log.Debug("fanout: WriteObject failed",
 				"sub_id", w.sub.ID, "err", err.Error())
-			w.metrics.SubgroupStreamReset(w.ref, w.hdr.SubgroupID, ResetCauseWriteError)
+			w.resetStream(ResetCauseWriteError)
 			w.closeOut(false, moqt.StreamResetInternalError)
 			failWrites()
 			continue
@@ -1302,6 +1306,11 @@ func (w *subgroupWriter) run() {
 	w.finishStream(lagExceeded, writeFailed)
 }
 
+func (w *subgroupWriter) resetStream(cause ResetCause) {
+	w.sub.Output.Reset()
+	w.metrics.SubgroupStreamReset(w.ref, w.hdr.SubgroupID, cause)
+}
+
 // finishStream applies the terminal stream/reset state after the inbox drained.
 func (w *subgroupWriter) finishStream(lagExceeded, writeFailed bool) {
 	w.dropsMu.Lock()
@@ -1320,6 +1329,7 @@ func (w *subgroupWriter) finishStream(lagExceeded, writeFailed bool) {
 			resetCode = moqt.StreamResetExcessiveLoad
 			cause = ResetCauseExcessiveLoad
 		}
+		w.sub.Output.SlowReset()
 		w.metrics.SubscriptionResetSlowReader(w.ref, cause)
 		// Refuse further enqueues; close still owns the drain boundary.
 		w.dropsMu.Lock()
@@ -1348,7 +1358,7 @@ func (w *subgroupWriter) finishStream(lagExceeded, writeFailed bool) {
 	if inboundReset {
 		// §11.3.2: "A relay might immediately reset the corresponding
 		// downstream stream".
-		w.metrics.SubgroupStreamReset(w.ref, w.hdr.SubgroupID, ResetCauseInboundReset)
+		w.resetStream(ResetCauseInboundReset)
 		w.closeOut(false, inboundResetCode)
 		return
 	}

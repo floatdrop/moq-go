@@ -43,7 +43,8 @@ import (
 //     track map; per-entry state lives behind TrackEntry.mu so fanouts on
 //     different tracks can run fully in parallel.
 type TrackEntry struct {
-	mu sync.RWMutex
+	Traffic *Traffic
+	mu      sync.RWMutex
 
 	// ForwardMu serializes changes of the Forward State of the entry's
 	// upstreams (a pause, a resume), each a REQUEST_UPDATE round trip, so

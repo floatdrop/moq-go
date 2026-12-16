@@ -103,6 +103,9 @@ func TestDatagramWriterBoundAndPublishDone(t *testing.T) {
 	if m.forwarded.Load() != 2 || m.dropped.Load() != 1 {
 		t.Fatalf("forwarded=%d dropped=%d", m.forwarded.Load(), m.dropped.Load())
 	}
+	if first.Output.Queued.Load() != 1 || first.Output.Dropped.Load() != 1 || second.Output.Dropped.Load() != 0 {
+		t.Fatal("datagram overflow charged to the wrong subscriber")
+	}
 	start()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -152,6 +155,9 @@ func TestDatagramWriterDropsReleasePublishDone(t *testing.T) {
 			awaitDatagramDone(t, done)
 			if m.forwarded.Load() != 1 || m.dropped.Load() != 1 {
 				t.Fatalf("forwarded=%d dropped=%d", m.forwarded.Load(), m.dropped.Load())
+			}
+			if q, d := sub.Output.Queued.Load(), sub.Output.Dropped.Load(); q != 1 || d != 1 {
+				t.Fatalf("subscriber queued=%d dropped=%d", q, d)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 			defer cancel()

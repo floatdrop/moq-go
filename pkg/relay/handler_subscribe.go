@@ -878,8 +878,8 @@ func (h *sessionHandler) subscribeUpstreamOnSession(
 	upstreamSub.Relay = relay
 	// Torn down with its last downstream.
 	upstreamSub.OnDemand = true
+	upstreamSub.Input = h.tracks.HoldStreams(sess, bound.Binding)
 	entry, _ := h.tracks.AddUpstream(fullName, upstreamSub, registry.WithProperties(upstreamStream.OK.TrackProperties))
-	h.tracks.HoldStreams(sess, bound.Binding)
 	// §9.20.17 item 1; unconditional, see [saveLargestLocation].
 	saveLargestLocation(entry, upstreamStream.OK.Parameters)
 

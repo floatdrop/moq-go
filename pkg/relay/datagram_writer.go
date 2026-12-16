@@ -86,9 +86,11 @@ func (w *datagramWriter) enqueue(
 	select {
 	case w.queue <- queued:
 		w.mu.Unlock()
+		sub.Output.Queue()
 		w.metrics.ObjectForwarded(ref, 0)
 	default:
 		w.mu.Unlock()
+		sub.Output.Drop()
 		w.metrics.ObjectDropped(ref, 0)
 		sub.EndDatagram()
 	}
@@ -128,6 +130,7 @@ func (w *datagramWriter) run() {
 }
 
 func (w *datagramWriter) drop(d queuedDatagram) {
+	d.sub.Output.Drop()
 	w.metrics.ObjectDropped(d.ref, 0)
 	d.sub.EndDatagram()
 }
@@ -152,6 +155,7 @@ func (w *datagramWriter) send(d queuedDatagram) {
 		return
 	}
 	if err := w.sess.SendDatagram(&d.object); err != nil {
+		d.sub.Output.Drop()
 		w.metrics.ObjectDropped(d.ref, 0)
 		w.log.Debug("datagram: SendDatagram failed", "sub_id", d.sub.ID, "err", err)
 	}

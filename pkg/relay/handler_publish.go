@@ -74,7 +74,7 @@ func (h *sessionHandler) handlePublish(ctx context.Context, req *session.Request
 	// [awaitLateStreams]).
 	bound, _ := h.sess.LookupInboundTrack(msg.TrackAlias)
 	release := h.sess.HoldInboundTrackAlias(msg.TrackAlias)
-	h.tracks.HoldStreams(h.sess, bound.Binding)
+	input := h.tracks.HoldStreams(h.sess, bound.Binding)
 	if hook := testHookAfterAliasRegistered.Load(); hook != nil {
 		(*hook)(fullName)
 	}
@@ -85,6 +85,7 @@ func (h *sessionHandler) handlePublish(ctx context.Context, req *session.Request
 	broker.PeerMessages(true, true)
 	broker.UpdateScope(message.ScopeUpdateFromPublisher)
 	sub := registry.NewUpstreamSub(h.allocSubID(), h.sess, req.Stream, broker, msg.TrackAlias, msg.RequestID)
+	sub.Input = input
 	// §3.1.1: the PUBLISH sets the initial Forward State (default 1).
 	if f, ok := msg.Parameters.Find(message.ParamForward); ok && f.Byte == 0 {
 		sub.SetForwardState(0)

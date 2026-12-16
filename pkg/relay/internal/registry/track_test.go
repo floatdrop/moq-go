@@ -350,14 +350,14 @@ func TestTrackRegistry_RemoveSessionForgetsRelay(t *testing.T) {
 	r.AddDownstream(name, registry.NewDownstreamSub(1, sess, nil, 0))
 
 	var down [1]registry.Registration
-	_, n := r.Sample(name.Key(), nil, down[:])
+	_, n, _ := r.Sample(name.Key(), nil, down[:])
 	if n != 1 || !down[0].PeerRelay || down[0].RelayAddr != "edge" {
 		t.Fatalf("missing relay: %+v", down)
 	}
 	r.RemoveSession(sess)
 	// Reuse the pointer to detect a retained role even after the last track went away.
 	r.AddDownstream(name, registry.NewDownstreamSub(2, sess, nil, 0))
-	_, n = r.Sample(name.Key(), nil, down[:])
+	_, n, _ = r.Sample(name.Key(), nil, down[:])
 	if n != 1 || down[0].Sub.ID != 2 || down[0].PeerRelay || down[0].RelayAddr != "" {
 		t.Fatalf("retained relay: %+v", down)
 	}
