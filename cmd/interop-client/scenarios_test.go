@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"io"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -200,4 +203,124 @@ func TestSubscribeNamespaceLifecycleNeedsNamespaceThenDone(t *testing.T) {
 	if err := runScenario(t, relayURL, "subscribe-namespace-lifecycle"); err != nil {
 		t.Fatalf("NAMESPACE then NAMESPACE_DONE: %v", err)
 	}
+}
+
+// namespaceRelay is a minimal namespace-discovery relay. With counted unset it
+// has the defect publish-namespace-multi-publisher-retention looks for: it
+// drops a namespace when any of its publishers withdraws it, not the last. It
+// announces a namespace anew, NAMESPACE_DONE and then NAMESPACE, each time a
+// further publisher publishes it, as moq-dev's relay does.
+type namespaceRelay struct {
+	counted bool
+
+	mu          sync.Mutex
+	publishers  map[string]int                                    // by namespace
+	suffixes    map[string]wire.TrackNamespace                    // by namespace
+	subscribers map[*session.IncomingNamespaceSubscription]string // to namespace prefix
+}
+
+// start serves the relay on loopback and returns its moqt:// URL.
+func (nr *namespaceRelay) start(t *testing.T) string {
+	t.Helper()
+	nr.publishers = make(map[string]int)
+	nr.suffixes = make(map[string]wire.TrackNamespace)
+	nr.subscribers = make(map[*session.IncomingNamespaceSubscription]string)
+	l := quicconn.NewListener(listenQUIC(t))
+	go func() {
+		for {
+			conn, err := l.Accept(t.Context())
+			if err != nil {
+				return
+			}
+			go func() {
+				sess, err := session.Server(t.Context(), conn)
+				if err != nil {
+					return
+				}
+				for {
+					r, err := sess.AcceptRequest(t.Context())
+					if err != nil {
+						return
+					}
+					nr.handle(r)
+				}
+			}()
+		}
+	}()
+	return "moqt://" + l.Addr().String()
+}
+
+// handle answers one request. Every scenario namespace is its three-field
+// prefix and a one-field suffix.
+func (nr *namespaceRelay) handle(r *session.Request) {
+	nr.mu.Lock()
+	defer nr.mu.Unlock()
+	switch m := r.First.(type) {
+	case *message.PublishNamespace:
+		p, err := r.AcceptPublishNamespace()
+		if err != nil {
+			return
+		}
+		ns := m.Namespace.String()
+		nr.publishers[ns]++
+		nr.suffixes[ns] = m.Namespace[3:]
+		if nr.publishers[ns] > 1 {
+			nr.announce(ns, &message.NamespaceDone{TrackNamespaceSuffix: nr.suffixes[ns]})
+		}
+		nr.announce(ns, &message.Namespace{TrackNamespaceSuffix: nr.suffixes[ns]})
+		go func() {
+			_, _ = io.Copy(io.Discard, p) // until withdrawn
+			nr.withdraw(ns)
+		}()
+	case *message.SubscribeNamespace:
+		sub, err := r.AcceptSubscribeNamespace()
+		if err != nil {
+			return
+		}
+		prefix := m.TrackNamespacePrefix.String()
+		nr.subscribers[sub] = prefix
+		for ns := range nr.publishers {
+			if strings.HasPrefix(ns, prefix) {
+				_ = message.Marshal(sub, &message.Namespace{TrackNamespaceSuffix: nr.suffixes[ns]})
+			}
+		}
+	}
+}
+
+func (nr *namespaceRelay) withdraw(ns string) {
+	nr.mu.Lock()
+	defer nr.mu.Unlock()
+	if _, ok := nr.publishers[ns]; !ok {
+		return
+	}
+	nr.publishers[ns]--
+	if nr.counted && nr.publishers[ns] > 0 {
+		return
+	}
+	delete(nr.publishers, ns)
+	nr.announce(ns, &message.NamespaceDone{TrackNamespaceSuffix: nr.suffixes[ns]})
+}
+
+// announce sends m, about ns, to its subscribers. The caller holds nr.mu.
+func (nr *namespaceRelay) announce(ns string, m message.Message) {
+	for sub, prefix := range nr.subscribers {
+		if strings.HasPrefix(ns, prefix) {
+			_ = message.Marshal(sub, m)
+		}
+	}
+}
+
+// TestNamespaceRetentionNeedsTheOtherPublisherKept: a relay that forgets a
+// namespace once one of its two publishers withdraws it fails
+// publish-namespace-multi-publisher-retention; the same relay counting them
+// passes.
+func TestNamespaceRetentionNeedsTheOtherPublisherKept(t *testing.T) {
+	// Shorter than the scenario's own budget, which the defect waits out.
+	run := func(nr *namespaceRelay) error {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		return testNamespaceRetention(ctx, &harness{relayURL: nr.start(t), insecure: true})
+	}
+	checkError(t, run(&namespaceRelay{}), "namespace retained: no NAMESPACE")
+	checkError(t, run(&namespaceRelay{counted: true}), "")
 }

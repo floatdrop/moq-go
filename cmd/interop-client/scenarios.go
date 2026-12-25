@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/floatdrop/moq-go/pkg/moqt"
@@ -104,13 +106,154 @@ func testSubscribeNamespaceLifecycle(ctx context.Context, h *harness) error {
 	if err != nil {
 		return fmt.Errorf("publisher PUBLISH_NAMESPACE: %w", err)
 	}
-	err = notes.expect(ctx, message.TypeNamespace)
+	err = notes.expect(ctx, namespaceNote{typ: message.TypeNamespace})
 	_ = publication.Close() // withdraws the namespace (§4.1)
 	if err != nil {
 		return err
 	}
-	return notes.expect(ctx, message.TypeNamespaceDone)
+	return notes.expect(ctx, namespaceNote{typ: message.TypeNamespaceDone})
 }
+
+// testNamespaceRetention follows the runner's
+// publish-namespace-multi-publisher-retention procedure: two publishers
+// publish the same namespace and one withdraws it, after which the relay must
+// still announce it to new subscribers, on the other's account, until that
+// one withdraws it too.
+func testNamespaceRetention(ctx context.Context, h *harness) error {
+	prefix := runNamespace("publish-namespace-multi-publisher-retention")
+	shared, synced := wire.Namespace("shared"), wire.Namespace("sync")
+	sharedUp := namespaceNote{message.TypeNamespace, shared}
+	sharedDone := namespaceNote{message.TypeNamespaceDone, shared}
+
+	// Every session has to outlive the scenario.
+	sessions := make(map[string]*session.Session)
+	connect := func(role string) (*session.Session, error) {
+		sess, err := h.connect(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%s connect: %w", role, err)
+		}
+		sessions[role] = sess
+		return sess, nil
+	}
+	defer func() {
+		for _, sess := range sessions {
+			_ = sess.Close(moqt.SessionNoError, "done")
+		}
+	}()
+	subscribe := func(role string) (*namespaceNotes, error) {
+		sess, err := connect(role)
+		if err != nil {
+			return nil, err
+		}
+		sub, err := sess.SubscribeNamespace(ctx, &message.SubscribeNamespace{TrackNamespacePrefix: prefix})
+		if err != nil {
+			return nil, fmt.Errorf("%s SUBSCRIBE_NAMESPACE: %w", role, err)
+		}
+		return watchNamespaces(ctx, sub), nil
+	}
+	publish := func(role string, suffix wire.TrackNamespace) (*session.NamespacePublication, error) {
+		p, err := sessions[role].PublishNamespace(ctx,
+			&message.PublishNamespace{Namespace: slices.Concat(prefix, suffix)})
+		if err != nil {
+			return nil, fmt.Errorf("%s PUBLISH_NAMESPACE %s: %w", role, suffix, err)
+		}
+		return p, nil
+	}
+
+	observer, err := subscribe("observer")
+	if err != nil {
+		return err
+	}
+	if _, err := connect("first publisher"); err != nil {
+		return err
+	}
+	first, err := publish("first publisher", shared)
+	if err != nil {
+		return err
+	}
+	if err := observer.expect(ctx, sharedUp); err != nil {
+		return fmt.Errorf("observer: %w", err)
+	}
+
+	if _, err := connect("second publisher"); err != nil {
+		return err
+	}
+	second, err := publish("second publisher", shared)
+	if err != nil {
+		return err
+	}
+	secondSync, err := publish("second publisher", synced)
+	if err != nil {
+		return err
+	}
+	// The observer only tells when the second publisher is up and then gone.
+	// What it hears of the shared namespace meanwhile is not judged: a relay
+	// may announce it again as its publishers change, and moq-dev's does so
+	// with a NAMESPACE_DONE and then a NAMESPACE. The runner's criteria are on
+	// the subscribers that come after.
+	if err := observer.expect(ctx, namespaceNote{message.TypeNamespace, synced}, sharedUp, sharedDone); err != nil {
+		return fmt.Errorf("observer, second publisher up: %w", err)
+	}
+
+	// The shared namespace goes first, so a relay that wrongly drops it has
+	// done so by the time the observer hears of the other. Otherwise the
+	// subscribers below could still be told of it, and take the wrong
+	// NAMESPACE_DONE for the first publisher's. The two withdrawals are on
+	// streams of their own, which nothing orders, hence the pause.
+	_ = second.Close()
+	select {
+	case <-time.After(200 * time.Millisecond):
+	case <-ctx.Done():
+		return fmt.Errorf("while the second publisher withdraws: %w", ctx.Err())
+	}
+	_ = secondSync.Close()
+	if err := observer.expect(ctx, namespaceNote{message.TypeNamespaceDone, synced}, sharedUp, sharedDone); err != nil {
+		return fmt.Errorf("observer, second publisher withdrawn: %w", err)
+	}
+
+	subscribers := make(map[string]*namespaceNotes)
+	for _, role := range []string{"subscriber 1", "subscriber 2"} {
+		if subscribers[role], err = subscribe(role); err != nil {
+			return err
+		}
+	}
+	for role, notes := range subscribers {
+		if err := notes.expect(ctx, sharedUp); err != nil {
+			return fmt.Errorf("%s, namespace retained: %w", role, err)
+		}
+	}
+	_ = first.Close()
+	for role, notes := range subscribers {
+		if err := notes.expect(ctx, sharedDone); err != nil {
+			return fmt.Errorf("%s, last publisher withdrawn: %w", role, err)
+		}
+	}
+
+	for role, sess := range sessions {
+		select {
+		case <-sess.Done():
+			return fmt.Errorf("%s session ended: %w", role, sess.Err())
+		default:
+		}
+	}
+	return nil
+}
+
+// namespaceNote is a NAMESPACE or NAMESPACE_DONE, for the namespace suffix
+// below the subscribed prefix (§9.16, §9.17).
+type namespaceNote struct {
+	typ    message.Type
+	suffix wire.TrackNamespace
+}
+
+func (n namespaceNote) equal(o namespaceNote) bool {
+	return n.typ == o.typ && sameNamespace(n.suffix, o.suffix)
+}
+
+func (n namespaceNote) String() string { return fmt.Sprintf("%s for suffix %s", n.typ, n.suffix) }
+
+// sameNamespace reports whether a and b have the same fields.
+func sameNamespace(a, b wire.TrackNamespace) bool { return slices.EqualFunc(a, b, bytes.Equal) }
 
 // namespaceNotes delivers, in order, the notifications a SUBSCRIBE_NAMESPACE
 // receives, and once its stream ends, why.
@@ -138,33 +281,37 @@ func watchNamespaces(ctx context.Context, sub *session.NamespaceSubscription) *n
 	return n
 }
 
-// expect returns nil if the next notification is a want for the subscribed
-// namespace itself. The subscription's prefix is that whole namespace, so
-// the notification's suffix is empty (§9.16, §9.17). A FIN does not stand in
+// expect returns nil if the next notification, past any equal to one of
+// ignore, is want. Where the subscribed prefix is the whole published
+// namespace, want's suffix is empty (§9.16, §9.17). A FIN does not stand in
 // for NAMESPACE_DONE, though §4.2.2 has a subscriber treat it as one: the
 // runner's criteria name the message.
-func (n *namespaceNotes) expect(ctx context.Context, want message.Type) error {
-	select {
-	case m, ok := <-n.msgs:
-		if !ok && n.end == nil {
-			return fmt.Errorf("SUBSCRIBE_NAMESPACE stream FIN before %s", want)
+func (n *namespaceNotes) expect(ctx context.Context, want namespaceNote, ignore ...namespaceNote) error {
+	for {
+		select {
+		case m, ok := <-n.msgs:
+			if !ok && n.end == nil {
+				return fmt.Errorf("SUBSCRIBE_NAMESPACE stream FIN before %s", want)
+			}
+			if !ok {
+				return fmt.Errorf("SUBSCRIBE_NAMESPACE stream ended before %s: %w", want, n.end)
+			}
+			got := namespaceNote{typ: m.Type()}
+			switch m := m.(type) {
+			case *message.Namespace:
+				got.suffix = m.TrackNamespaceSuffix
+			case *message.NamespaceDone:
+				got.suffix = m.TrackNamespaceSuffix
+			}
+			if got.equal(want) {
+				return nil
+			}
+			if !slices.ContainsFunc(ignore, got.equal) {
+				return fmt.Errorf("got %s, want %s", got, want)
+			}
+		case <-ctx.Done():
+			return fmt.Errorf("no %s: %w", want, ctx.Err())
 		}
-		if !ok {
-			return fmt.Errorf("SUBSCRIBE_NAMESPACE stream ended before %s: %w", want, n.end)
-		}
-		var suffix wire.TrackNamespace
-		switch m := m.(type) {
-		case *message.Namespace:
-			suffix = m.TrackNamespaceSuffix
-		case *message.NamespaceDone:
-			suffix = m.TrackNamespaceSuffix
-		}
-		if m.Type() != want || len(suffix) != 0 {
-			return fmt.Errorf("got %s with suffix %q, want %s for the published namespace", m.Type(), suffix, want)
-		}
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("no %s: %w", want, ctx.Err())
 	}
 }
 

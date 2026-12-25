@@ -41,18 +41,25 @@ var scenarios = []scenario{
 	{"announce-only", testAnnounceOnly},
 	{"publish-namespace-done", testPublishNamespaceDone},
 	{"subscribe-namespace-lifecycle", testSubscribeNamespaceLifecycle},
+	{"publish-namespace-multi-publisher-retention", testNamespaceRetention},
 	{"subscribe-error", testSubscribeError},
 	{"rendezvous-timeout", testRendezvousTimeout},
 	{"announce-subscribe", testAnnounceSubscribe},
 	{"subscribe-before-announce", testSubscribeBeforeAnnounce},
+	{"data-subgroup-basic", testDataSubgroupBasic},
 }
 
-// perTestTimeout bounds each scenario; the two-connection cases get a longer
-// budget than the single round-trips.
+// perTestTimeout bounds each scenario; the cases with more than one connection
+// get a longer budget than the single round-trips. 8s is what the runner
+// allows publish-namespace-multi-publisher-retention. data-subgroup-basic
+// bounds its own phases, so its budget is their sum.
 func perTestTimeout(name string) time.Duration {
 	switch name {
-	case "subscribe-namespace-lifecycle", "announce-subscribe", "subscribe-before-announce":
+	case "subscribe-namespace-lifecycle", "publish-namespace-multi-publisher-retention",
+		"announce-subscribe", "subscribe-before-announce":
 		return 8 * time.Second
+	case "data-subgroup-basic":
+		return 4*phaseTimeout + deliveryTimeout
 	default:
 		return 5 * time.Second
 	}
