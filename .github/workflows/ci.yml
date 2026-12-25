@@ -24,7 +24,8 @@ on:
     #     deployment-branch-policies -f name='draft-NN' -f type='branch'
     # then delete the stale policy listed by the same path with GET.
     branches: ['draft-*']
-  # Lets the third-party interop job below be run on demand while it is ungated.
+  # Lets CI be run on demand: the third-party client below is a `latest` image,
+  # so its interop job can change without a push here.
   workflow_dispatch:
 
 # Cancel superseded runs on the same ref (e.g. new push to a PR).
@@ -204,22 +205,19 @@ jobs:
   # through this codebase's own codec, so a wire-encoding regression (e.g. QUIC
   # varints instead of the §8.1 leading-ones encoding) passes every unit test
   # yet breaks interop. Both jobs use Docker (preinstalled on the runner). The
-  # advisory `make interop-matrix` is intentionally not gated — it has known
-  # cross-implementation divergences (see STATUS.md).
-  # Manual-only: every published third-party client still speaks draft-18, while
-  # this relay advertises only the "moqt-22" ALPN, so the TLS handshake cannot
-  # complete and every case fails with "failed to connect to server". Gating on
-  # it would mean a permanently red required check. Re-enable by deleting the
-  # `if:` once the interop images move to draft-22 — nothing else about the job
-  # needs to change. Run it meanwhile from the Actions tab (workflow_dispatch).
+  # advisory `make interop-matrix` is intentionally not gated — it takes minutes
+  # and has known cross-implementation divergences (see interop/matrix.sh).
+  #
+  # The relay advertises only the "moqt-22" ALPN, so on a draft bump this job
+  # fails every case with "failed to connect to server" until the published
+  # moq-dev-rs client offers the new draft too.
   interop:
     name: Interop (relay ← third-party client)
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      # Our relay vs the moq-dev-rs draft-18 client over raw QUIC + WebTransport.
+      # Our relay vs the moq-dev-rs client over raw QUIC + WebTransport.
       - run: make interop
 
   interop-client:
@@ -229,8 +227,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Loopback regression guard over BOTH transport mappings: our client and
-      # relay agree on every case via moqt:// and via https://. This is the
-      # only interop coverage left while the job above is manual, and the only
-      # thing exercising the relay container's WebTransport path — a stale
-      # -webtransport flag in entrypoint-relay.sh once broke exactly that.
+      # relay agree on every case via moqt:// and via https://, including
+      # the cases the third-party client above skips.
       - run: make interop-loopback

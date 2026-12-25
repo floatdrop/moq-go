@@ -208,9 +208,7 @@ interop-client: interop-build interop-certs
 	status=$$?; $(CLIENT_COMPOSE) down -v >/dev/null 2>&1; exit $$status
 
 # Our client against our own relay over BOTH mappings — one relay image, both URL
-# schemes. Keeps WebTransport covered now that the third-party job (`make
-# interop`) is manual-only: nothing else exercises the relay container's HTTP/3
-# path, and a stale flag in entrypoint-relay.sh once broke it unnoticed.
+# schemes. Covers the cases the third-party client of `make interop` skips.
 interop-loopback:
 	$(MAKE) interop-client CLIENT_RELAY_URL=moqt://relay:4443
 	$(MAKE) interop-client CLIENT_RELAY_URL=https://relay:4443/

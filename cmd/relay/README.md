@@ -209,7 +209,7 @@ From the repository root, against a third-party test client (defaults to
 
 ```sh
 make interop-loopback            # our client -> our relay, both transports (CI gate)
-make interop                     # raw QUIC + WebTransport vs a third-party client
+make interop                     # raw QUIC + WebTransport vs a third-party client (CI gate)
 make interop-quic                # raw QUIC only
 make interop-webtransport        # WebTransport only
 make interop-webtransport CLIENT_IMAGE=ghcr.io/englishm/moq-interop-runner-moq-dev-js-client:latest
@@ -224,14 +224,11 @@ Docker Desktop for macOS). `interop-matrix` is driven by
 the `CLIENTS` env var) to add or mark clients. It takes several minutes: the
 CMSF and MPEG-TS media clients in it take about 100s and 45s per transport.
 
-`make interop` is **not** run by CI on its own: the job was gated to manual
-`workflow_dispatch` while every published third-party client spoke draft-18 and
-could not connect to this relay, which advertises only the `moqt-22` ALPN. The
-default client offers draft-22 now, so the `if:` in
-[`ci.yml`](../../.github/workflows/ci.yml) can be dropped. `make
-interop-loopback` is what gates PRs meanwhile — every client case
-against our own relay image over both `moqt://` and `https://`, so the container's
-WebTransport path stays covered.
+CI ([`ci.yml`](../../.github/workflows/ci.yml)) runs both `make interop` and
+`make interop-loopback` on every push and pull request. The relay advertises only
+the `moqt-22` ALPN, so `make interop` needs a client that offers draft-22, as the
+default one does. `make interop-loopback` runs every case of our own client
+against our own relay image over both `moqt://` and `https://`.
 
 ### Client direction
 

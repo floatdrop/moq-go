@@ -311,7 +311,7 @@ the shell, convenience scripts wrap the canonical commands: `build`, `test`,
 
 This implementation is registered (as `moq-go`) in the
 [moq-interop-runner](https://github.com/englishm/moq-interop-runner), which
-exercises it in both directions against independent draft-18 implementations.
+exercises it in both directions against independent implementations.
 See [`cmd/relay/README.md`](cmd/relay/README.md) for the local `make interop`
 targets.
 
