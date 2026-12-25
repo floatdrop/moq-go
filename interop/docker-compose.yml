@@ -32,6 +32,9 @@ services:
 
   test-client:
     image: ${CLIENT_IMAGE:-ghcr.io/englishm/moq-interop-runner-moq-dev-rs-client:latest}
+    # Empty means the host's own. matrix.sh sets it, as the published client
+    # images are linux/amd64 only.
+    platform: ${CLIENT_PLATFORM:-}
     depends_on:
       relay:
         condition: service_healthy
@@ -40,6 +43,9 @@ services:
       - RELAY_URL=${RELAY_URL:-moqt://relay:4443}
       # Self-signed dev certs — the client must not verify the chain.
       - TLS_DISABLE_VERIFY=1
+      # moq-net-media-ts counts any TSDuck output as a continuity error, the
+      # notice that a newer TSDuck is out included.
+      - TSDUCK_NO_VERSION_CHECK=1
       # Bare keys: passed through only when set in the environment. (Clients like
       # moq-dev-rs reject an empty --verbose/--testcase value.)
       - TESTCASE

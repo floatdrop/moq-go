@@ -1,11 +1,16 @@
 #!/bin/sh
 # matrix.sh — run the relay built from this repo against several third-party
-# draft-18 MoQT test clients, over each transport they support, and print a
-# pass/skip/fail matrix.
+# MoQT test clients that speak the draft it does (moqt-22), over each transport
+# they support, and print a pass/skip/fail matrix.
 #
 # Assumes the relay image (moq-relay:latest, overridable via RELAY_IMAGE) is
 # already built and certs exist under interop/certs — the `make interop-matrix`
-# target arranges both. Clients are pulled on demand by docker compose.
+# target arranges both. Clients are pulled on demand by docker compose, but an
+# image already present is used as it is: `docker pull` it to test the latest.
+#
+# The media clients carry CMSF and MPEG-TS through the relay and check what comes
+# out. They are slow: per transport, stitcher-moq-media takes about 100s (one
+# case leaves the catalog idle for 70s) and moq-net-media-ts about 45s.
 #
 # Override the client set via the CLIENTS env var; each line is
 #   <name>|<image>|<space-separated transports>[|advisory]
@@ -17,15 +22,19 @@ set -eu
 
 COMPOSE="docker compose -f interop/docker-compose.yml"
 RELAY_IMAGE="${RELAY_IMAGE:-moq-relay:latest}"
+# The published client images are linux/amd64 only, and on an arm64 host Docker
+# refuses to pull some of them unasked. Set it empty for images built locally.
+export CLIENT_PLATFORM="${CLIENT_PLATFORM-linux/amd64}"
 
-# moq-rs-draft-18 is advisory: its moq-transport library enforces a Maximum
-# Request ID that draft-18 (the text we track) removed, so it reports "too many
-# requests" before our relay does anything — a client/draft-version divergence,
-# not a relay fault. See STATUS.md.
+# moq-dev-js is advisory: it fails subscribe-namespace-lifecycle because its
+# namespace withdrawal does not reach the relay as a cancellation. The relay
+# rightly keeps the namespace on a FIN alone (§6.4.2.2), and does withdraw it on
+# a FIN and STOP_SENDING (§6.4.2.3), which is what that client means to send.
 CLIENTS="${CLIENTS:-\
 moq-dev-rs|ghcr.io/englishm/moq-interop-runner-moq-dev-rs-client:latest|quic webtransport
-moq-dev-js|ghcr.io/englishm/moq-interop-runner-moq-dev-js-client:latest|webtransport
-moq-rs-draft-18|ghcr.io/englishm/moq-interop-runner-moq-test-client-draft-18:latest|quic webtransport|advisory}"
+moq-dev-js|ghcr.io/englishm/moq-interop-runner-moq-dev-js-client:latest|webtransport|advisory
+stitcher-moq-media|ghcr.io/englishm/moq-interop-runner-stitcher-moq-media-client:latest|quic webtransport
+moq-net-media-ts|ghcr.io/englishm/moq-interop-runner-moq-net-media-ts-client:latest|quic webtransport}"
 
 strip_ansi() { sed -E 's/\x1b\[[0-9;]*m//g'; }
 

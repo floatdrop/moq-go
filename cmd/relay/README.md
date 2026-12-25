@@ -205,15 +205,15 @@ the relay's flags:
 ### Run the suite locally
 
 From the repository root, against a third-party test client (defaults to
-`moq-dev-rs`, draft-18), over both transports:
+`moq-dev-rs`), over both transports:
 
 ```sh
 make interop-loopback            # our client -> our relay, both transports (CI gate)
 make interop                     # raw QUIC + WebTransport vs a third-party client
 make interop-quic                # raw QUIC only
 make interop-webtransport        # WebTransport only
-make interop CLIENT_IMAGE=ghcr.io/englishm/moq-interop-runner-moq-test-client-draft-18:latest
-make interop-matrix              # several draft-18 clients × transports, pass/skip/fail table
+make interop-webtransport CLIENT_IMAGE=ghcr.io/englishm/moq-interop-runner-moq-dev-js-client:latest
+make interop-matrix              # control-plane and media clients × transports, pass/skip/fail table
 ```
 
 These build the relay image from source, generate a self-signed cert pair under
@@ -221,14 +221,15 @@ These build the relay image from source, generate a self-signed cert pair under
 (relay + client on a Compose bridge network, so it works on both Linux and
 Docker Desktop for macOS). `interop-matrix` is driven by
 [`interop/matrix.sh`](../../interop/matrix.sh); edit its `CLIENTS` list (or set
-the `CLIENTS` env var) to add or mark clients.
+the `CLIENTS` env var) to add or mark clients. It takes several minutes: the
+CMSF and MPEG-TS media clients in it take about 100s and 45s per transport.
 
-`make interop` is **not** run by CI: every published third-party client still
-speaks draft-18, while this relay advertises only the `moqt-22` ALPN, so the
-handshake cannot complete and every case fails with "failed to connect to
-server". The CI job is kept but gated to manual `workflow_dispatch`; drop the
-`if:` in [`ci.yml`](../../.github/workflows/ci.yml) once those images move to
-draft-22. `make interop-loopback` is what gates PRs meanwhile — every client case
+`make interop` is **not** run by CI on its own: the job was gated to manual
+`workflow_dispatch` while every published third-party client spoke draft-18 and
+could not connect to this relay, which advertises only the `moqt-22` ALPN. The
+default client offers draft-22 now, so the `if:` in
+[`ci.yml`](../../.github/workflows/ci.yml) can be dropped. `make
+interop-loopback` is what gates PRs meanwhile — every client case
 against our own relay image over both `moqt://` and `https://`, so the container's
 WebTransport path stays covered.
 

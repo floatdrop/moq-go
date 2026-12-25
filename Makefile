@@ -166,9 +166,10 @@ interop-webtransport: interop-certs
 		$(COMPOSE) up --build --abort-on-container-exit --exit-code-from test-client; \
 	status=$$?; $(COMPOSE) down -v >/dev/null 2>&1; exit $$status
 
-# Run the relay against several third-party draft-18 clients over the transports
-# each supports, and print a pass/skip/fail matrix. Override the client set with
-# the CLIENTS env var (see interop/matrix.sh).
+# Run the relay against several third-party clients, media clients included, over
+# the transports each supports, and print a pass/skip/fail matrix. Takes several
+# minutes. Override the client set with the CLIENTS env var (see
+# interop/matrix.sh).
 interop-matrix: interop-build interop-certs
 	@RELAY_IMAGE=$(RELAY_IMAGE) ./interop/matrix.sh
 
